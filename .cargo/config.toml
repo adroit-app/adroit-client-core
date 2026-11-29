@@ -1,0 +1,4 @@
+# getrandom reaches the browser's crypto only when told to, by this cfg as
+# well as its wasm_js feature; a client built for the browser sets the same.
+[target.wasm32-unknown-unknown]
+rustflags = ['--cfg', 'getrandom_backend="wasm_js"']
