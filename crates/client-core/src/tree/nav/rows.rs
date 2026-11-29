@@ -13,13 +13,16 @@ use super::{Folds, Heading, Item};
 /// folded node are left out, `read` lists a directory's entries once it is
 /// open, and `github` holds what is open on GitHub of each repository on it,
 /// by its root. The sessions waiting on the user are not among them: the
-/// tree view lists those of every environment after all the rest.
+/// tree view lists those of every environment after all the rest. `driven`
+/// gives the sessions the server drives that work in a worktree, by their ids,
+/// listed after the others there.
 pub fn items(
     environment: &EnvironmentId,
     tree: &Tree,
     folds: &Folds,
     read: &dyn Fn(&Path) -> Vec<Entry>,
     github: &BTreeMap<PathBuf, Repository>,
+    driven: &dyn Fn(&Path) -> Vec<String>,
 ) -> Vec<Item> {
     let mut out = Vec::new();
     for ws in &tree.workspaces {
@@ -31,7 +34,7 @@ pub fn items(
         }
         if ws.flat() {
             for w in &ws.worktrees {
-                out.extend(headed(environment, w, folds, read));
+                out.extend(headed(environment, w, folds, read, driven));
             }
             if ws.git {
                 out.extend(on_github(environment, &ws.root, github, folds));
@@ -46,7 +49,7 @@ pub fn items(
                 out.extend(
                     ws.worktrees
                         .iter()
-                        .flat_map(|w| under(environment, w, heading))
+                        .flat_map(|w| with_driven(environment, w, heading, driven))
                         .map(|row| Item::Gathered(Box::new(row))),
                 );
             }
@@ -57,7 +60,7 @@ pub fn items(
             let t_open = folds.is_open(&ti);
             out.push(ti);
             if t_open {
-                out.extend(headed(environment, w, folds, read));
+                out.extend(headed(environment, w, folds, read, driven));
             }
         }
     }
@@ -104,6 +107,7 @@ fn headed(
     w: &WorktreeNode,
     folds: &Folds,
     read: &dyn Fn(&Path) -> Vec<Entry>,
+    driven: &dyn Fn(&Path) -> Vec<String>,
 ) -> Vec<Item> {
     let mut out = Vec::new();
     for heading in Heading::ALL {
@@ -118,7 +122,7 @@ fn headed(
                 let root = &w.worktree.path;
                 files_in(environment, root, root, folds, read, &mut out);
             }
-            _ => out.extend(under(environment, w, heading)),
+            _ => out.extend(with_driven(environment, w, heading, driven)),
         }
     }
     out
@@ -176,6 +180,26 @@ pub fn under(environment: &EnvironmentId, w: &WorktreeNode, heading: Heading) ->
     }
 }
 
+/// What runs in a worktree under `heading`, the sessions the server drives
+/// after the others under Sessions.
+fn with_driven(
+    environment: &EnvironmentId,
+    w: &WorktreeNode,
+    heading: Heading,
+    driven: &dyn Fn(&Path) -> Vec<String>,
+) -> Vec<Item> {
+    let mut out = under(environment, w, heading);
+    if heading == Heading::Sessions {
+        let path = &w.worktree.path;
+        out.extend(
+            driven(path)
+                .into_iter()
+                .map(|id| Item::Driven(environment.clone(), path.clone(), id)),
+        );
+    }
+    out
+}
+
 /// How deep `item` sits in `tree`, counted from its workspace's row: a
 /// flat workspace holds its checkout's headings straight under it.
 pub fn depth(tree: &Tree, item: &Item) -> usize {
@@ -192,6 +216,12 @@ pub fn depth(tree: &Tree, item: &Item) -> usize {
         Item::Session(_, id) => tree
             .find(id)
             .map_or(0, |(_, w, _)| heading_at(&w.worktree.path) + 1),
+        Item::Driven(_, worktree, _) => {
+            match tree.worktrees().any(|w| &w.worktree.path == worktree) {
+                true => heading_at(worktree) + 1,
+                false => 1,
+            }
+        }
         Item::Terminal(_, id) => tree
             .terminal(*id)
             .map_or(0, |(_, w, _)| heading_at(&w.worktree.path) + 1),

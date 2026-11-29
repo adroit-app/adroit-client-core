@@ -13,6 +13,7 @@ pub mod content;
 pub mod conversation;
 pub mod cursor;
 pub mod details;
+pub mod driven;
 pub mod effect;
 pub mod file_icons;
 pub mod fonts;

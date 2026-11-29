@@ -207,9 +207,21 @@ fn group(path: &str, sessions: &[Item], shells: &[Item]) -> Vec<Item> {
     .concat()
 }
 
+/// No session the server drives works anywhere.
+fn no_driven(_: &std::path::Path) -> Vec<String> {
+    Vec::new()
+}
+
 /// The rows of `tree` with no file anywhere.
 fn rows(tree: &Tree, folds: &Folds) -> Vec<Item> {
-    items(&here(), tree, folds, &|_| Vec::new(), &BTreeMap::new())
+    items(
+        &here(),
+        tree,
+        folds,
+        &|_| Vec::new(),
+        &BTreeMap::new(),
+        &no_driven,
+    )
 }
 
 /// The rows of `tree` followed, as the tree view lists them, by those of
@@ -271,7 +283,14 @@ fn github() -> BTreeMap<PathBuf, Repository> {
 #[test]
 fn a_repository_on_github_lists_its_listings_folded_after_what_runs_before_its_worktrees() {
     let t = tree();
-    let got = items(&here(), &t, &Folds::default(), &|_| Vec::new(), &github());
+    let got = items(
+        &here(),
+        &t,
+        &Folds::default(),
+        &|_| Vec::new(),
+        &github(),
+        &no_driven,
+    );
     let at = got
         .iter()
         .position(|i| *i == on_github("/api", Listing::Pulls))
@@ -287,7 +306,14 @@ fn a_repository_on_github_lists_its_listings_folded_after_what_runs_before_its_w
 #[test]
 fn a_flat_repository_lists_its_listings_after_its_checkout_s_headings() {
     let t = tree();
-    let got = items(&here(), &t, &Folds::default(), &|_| Vec::new(), &github());
+    let got = items(
+        &here(),
+        &t,
+        &Folds::default(),
+        &|_| Vec::new(),
+        &github(),
+        &no_driven,
+    );
     let at = got
         .iter()
         .position(|i| *i == on_github("/web", Listing::Pulls))
@@ -314,7 +340,7 @@ fn an_unfolded_listing_holds_what_was_read_or_one_row_saying_why_it_was_not() {
     ] {
         folds.set(&item, true);
     }
-    let got = items(&here(), &t, &folds, &|_| Vec::new(), &github());
+    let got = items(&here(), &t, &folds, &|_| Vec::new(), &github(), &no_driven);
     let api = got
         .iter()
         .position(|i| *i == on_github("/api", Listing::Pulls))
@@ -346,11 +372,18 @@ fn an_unfolded_listing_holds_what_was_read_or_one_row_saying_why_it_was_not() {
 #[test]
 fn a_worktree_s_files_are_listed_once_its_files_heading_is_unfolded() {
     let t = tree();
-    let folded = items(&here(), &t, &Folds::default(), &read_web, &BTreeMap::new());
+    let folded = items(
+        &here(),
+        &t,
+        &Folds::default(),
+        &read_web,
+        &BTreeMap::new(),
+        &no_driven,
+    );
     assert!(!folded.iter().any(|i| matches!(i, Item::File { .. })));
     let mut folds = Folds::default();
     folds.toggle(&files_of("/web"));
-    let open = items(&here(), &t, &folds, &read_web, &BTreeMap::new());
+    let open = items(&here(), &t, &folds, &read_web, &BTreeMap::new(), &no_driven);
     let at = open.iter().position(|i| *i == files_of("/web")).unwrap();
     assert_eq!(
         open[at + 1..at + 3],
@@ -368,7 +401,7 @@ fn an_unfolded_directory_lists_its_entries_beneath_it_one_level_deeper() {
     let mut folds = Folds::default();
     folds.toggle(&files_of("/web"));
     folds.toggle(&file("/web", "/web/src", true));
-    let open = items(&here(), &t, &folds, &read_web, &BTreeMap::new());
+    let open = items(&here(), &t, &folds, &read_web, &BTreeMap::new(), &no_driven);
     let at = open
         .iter()
         .position(|i| *i == file("/web", "/web/src", true))
@@ -385,7 +418,7 @@ fn a_row_s_parent_is_the_nearest_row_above_it_one_level_up() {
     let mut folds = Folds::default();
     folds.toggle(&files_of("/web"));
     folds.toggle(&file("/web", "/web/src", true));
-    let list = items(&here(), &t, &folds, &read_web, &BTreeMap::new());
+    let list = items(&here(), &t, &folds, &read_web, &BTreeMap::new(), &no_driven);
     let main = file("/web", "/web/src/main.rs", false);
     assert_eq!(
         parent(&list, |i| depth(&t, i), &main),
@@ -610,14 +643,21 @@ fn a_session_tab_selects_the_session_s_row() {
 fn a_viewer_selects_its_file_s_row_or_while_folded_away_the_files_heading() {
     let t = tree();
     let viewer = Tab::Viewer(here(), "/web/README.md".into());
-    let folded = items(&here(), &t, &Folds::default(), &read_web, &BTreeMap::new());
+    let folded = items(
+        &here(),
+        &t,
+        &Folds::default(),
+        &read_web,
+        &BTreeMap::new(),
+        &no_driven,
+    );
     assert_eq!(
         row_of(&folded, &t, &here(), Some(&viewer), &at("/web")),
         Some(files_of("/web"))
     );
     let mut folds = Folds::default();
     folds.toggle(&files_of("/web"));
-    let open = items(&here(), &t, &folds, &read_web, &BTreeMap::new());
+    let open = items(&here(), &t, &folds, &read_web, &BTreeMap::new(), &no_driven);
     assert_eq!(
         row_of(&open, &t, &here(), Some(&viewer), &at("/web")),
         Some(file("/web", "/web/README.md", false))
@@ -1082,14 +1122,21 @@ fn a_neovim_on_a_file_selects_the_file_s_row_or_while_folded_away_the_files_head
         ..editing(9, "/web/README.md")
     }]);
     let nvim = Tab::Terminal(here(), 9);
-    let folded = items(&here(), &t, &Folds::default(), &read_web, &BTreeMap::new());
+    let folded = items(
+        &here(),
+        &t,
+        &Folds::default(),
+        &read_web,
+        &BTreeMap::new(),
+        &no_driven,
+    );
     assert_eq!(
         row_of(&folded, &t, &here(), Some(&nvim), &at("/web")),
         Some(files_of("/web"))
     );
     let mut folds = Folds::default();
     folds.toggle(&files_of("/web"));
-    let open = items(&here(), &t, &folds, &read_web, &BTreeMap::new());
+    let open = items(&here(), &t, &folds, &read_web, &BTreeMap::new(), &no_driven);
     assert_eq!(
         row_of(&open, &t, &here(), Some(&nvim), &at("/web")),
         Some(file("/web", "/web/README.md", false))

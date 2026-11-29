@@ -79,6 +79,16 @@ pub(crate) fn taken(state: &mut ViewState, taken: Taken) -> Vec<Effect> {
             .is_some_and(|(_, s)| s.state.takes_every_key()),
         _ => false,
     };
+    // A session the server drives takes the prompt as it was written: the
+    // host composes keys for a terminal, which it has none of.
+    let driven = match &taken.tab {
+        Some(Tab::Driven(..)) => true,
+        Some(draft @ Tab::Draft { .. }) => state.content.drafts.driven.contains(draft),
+        _ => false,
+    };
+    if driven {
+        return go(state, taken);
+    }
     if waits {
         let mut effects = step(state, Msg::Focus(Area::Console));
         effects.extend(refuse(
@@ -179,6 +189,22 @@ fn go(state: &mut ViewState, taken: Taken) -> Vec<Effect> {
             state.prompt.sending = Some(Sending::Handed(taken.clone()));
             vec![Effect::SendPrompt(Box::new(taken))]
         }
+        Some(Tab::Driven(..)) if has_images => refuse(
+            state,
+            "Images cannot be sent to a session Adroit draws yet",
+            taken,
+        ),
+        Some(Tab::Driven(environment, id)) => {
+            if crate::driven::held(state, &environment, &id) {
+                return refuse(
+                    state,
+                    "The session is open in its agent's TUI; your message waits here",
+                    taken,
+                );
+            }
+            state.prompt.sending = Some(Sending::Handed(taken.clone()));
+            crate::driven::prompt(state, &environment, &id, taken.text)
+        }
         Some(Tab::Draft { .. })
             if named(&taken.text).0.is_some()
                 && named(&taken.text).1.trim().is_empty()
@@ -197,6 +223,47 @@ fn go(state: &mut ViewState, taken: Taken) -> Vec<Effect> {
             "A shell line runs in a session: start it with a message first",
             taken,
         ),
+        Some(draft @ Tab::Draft { .. }) if state.content.drafts.driven.contains(&draft) => {
+            if has_images {
+                return refuse(
+                    state,
+                    "Images cannot be sent to a session Adroit draws yet",
+                    taken,
+                );
+            }
+            let (given, text) = named(&taken.text);
+            let options = state
+                .content
+                .drafts
+                .options
+                .get(&draft)
+                .cloned()
+                .unwrap_or_default();
+            let agent = crate::content::agent_of(state, Some(&draft));
+            let Tab::Draft {
+                environment,
+                worktree,
+                ..
+            } = &draft
+            else {
+                unreachable!("matched as a draft")
+            };
+            let (environment, worktree) = (environment.clone(), worktree.clone());
+            state.prompt.sending = Some(Sending::Handed(taken));
+            let (tab, effects) = crate::driven::start(
+                state,
+                &environment,
+                agent.key(),
+                &worktree,
+                Some(given.unwrap_or_else(|| label_from(&text))),
+                options.model,
+                text,
+            );
+            state.content.drafts.driven.remove(&draft);
+            let mut effects = effects;
+            effects.extend(crate::content::replace(&mut state.content, &draft, tab));
+            effects
+        }
         Some(draft @ Tab::Draft { .. }) => {
             let (given, text) = named(&taken.text);
             let name_given = given.is_some();

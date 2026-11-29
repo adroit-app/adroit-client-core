@@ -55,6 +55,7 @@ pub fn candidates(tree: &Tree, place: Option<&Place>, files: &[String]) -> Vec<O
 /// or a viewer takes no commands.
 pub fn commands_dir(tree: &Tree, tab: Option<&Tab>, place: Option<&Place>) -> Option<PathBuf> {
     match tab {
+        Some(Tab::Driven(_, _)) => None,
         Some(Tab::Session(_, id)) => nav::find(tree, id).map(|(_, s)| s.cwd.clone()),
         Some(Tab::Draft { worktree, .. }) => Some(worktree.clone()),
         Some(

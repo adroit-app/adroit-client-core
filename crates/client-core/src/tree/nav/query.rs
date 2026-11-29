@@ -33,6 +33,13 @@ pub fn followed(sessions: &[Session], tabs: &HashSet<Tab>) -> HashSet<Tab> {
         .collect()
 }
 
+/// Whether `name` is kept by the filter `text`, as [`narrowed`] keeps a
+/// session.
+pub fn shown_by(text: &str, name: &str) -> bool {
+    let query = Query::new(text);
+    query.is_empty() || query.matches(name)
+}
+
 /// `tree` with only the sessions and terminals whose names match `text` as
 /// the pickers match, and the worktrees and workspaces that still hold one;
 /// a workspace or a worktree whose own name matches keeps everything beneath
@@ -74,9 +81,10 @@ pub fn place_of(tree: &Tree, item: &Item) -> Option<Place> {
     match item {
         Item::Waiting(_, id) | Item::Session(_, id) => find(tree, id).map(|(p, _)| at(p)),
         Item::Terminal(_, id) => tree.terminal(*id).map(|(_, _, s)| at(&s.cwd)),
-        Item::Worktree(_, path) | Item::Heading(_, path, _) | Item::File { worktree: path, .. } => {
-            Some(at(path))
-        }
+        Item::Worktree(_, path)
+        | Item::Heading(_, path, _)
+        | Item::Driven(_, path, _)
+        | Item::File { worktree: path, .. } => Some(at(path)),
         Item::Gathered(own) => place_of(tree, own),
         Item::Environment(_) => None,
         // Not the root itself: a bare repository, a submodule or a separate

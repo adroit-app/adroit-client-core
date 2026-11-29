@@ -170,6 +170,11 @@ pub(crate) fn press(state: &mut ViewState, key: Key, probe: Probe) -> Vec<Effect
     }
     let area = state.content.focus;
     let pane = probe.pane && area == Area::Console;
+    let drawn = area == Area::Console && matches!(state.content.active(), Some(Tab::Driven(..)));
+    if drawn && crate::driven::takes_first(state, &key) {
+        state.console.pending.clear();
+        return crate::driven::press(state, vec![key]);
+    }
     // Any key but one that repeats ends the repeating.
     let repeat = state.console.repeat.take();
     let console = &mut state.console;
@@ -282,6 +287,11 @@ pub(crate) fn press(state: &mut ViewState, key: Key, probe: Probe) -> Vec<Effect
             action
         }
         Step::Nothing => {
+            // A session Adroit draws moves in Vim's grammar over its
+            // conversation with every key its console does not bind.
+            if drawn {
+                return crate::driven::press(state, seq.into_iter().chain(Some(key)).collect());
+            }
             // In a session's console, a key adroit does not bind is a Vim
             // key: it starts reading the console with it, and with a
             // sequence it broke off, such as `g` before `g`.
@@ -363,6 +373,9 @@ fn leave_reading(console: &mut ConsoleView) -> Vec<Effect> {
 pub(crate) fn text(state: &mut ViewState, text: String, pasted: bool) -> Vec<Effect> {
     state.console.pending.clear();
     state.console.repeat = None;
+    if state.content.focus == Area::Console && crate::driven::type_text(state, &text) {
+        return Vec::new();
+    }
     match text_goes(state) {
         Typed::Prompt => {
             let mut effects = step(state, Msg::Focus(Area::Prompt));

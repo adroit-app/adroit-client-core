@@ -183,6 +183,16 @@ pub(crate) fn act(state: &mut ViewState, action: Action) -> Vec<Effect> {
             Some(p) => draft(&mut state.content, p.environment, p.worktree, true),
             None => Vec::new(),
         },
+        Action::SessionDrive => match place_here(state, on_list) {
+            Some(p) => {
+                let effects = draft(&mut state.content, p.environment, p.worktree, true);
+                if let Some(draft) = state.content.active().cloned() {
+                    state.content.drafts.driven.insert(draft);
+                }
+                effects
+            }
+            None => Vec::new(),
+        },
         Action::SessionScratch => {
             let scratch = state.content.scratch.clone();
             draft(

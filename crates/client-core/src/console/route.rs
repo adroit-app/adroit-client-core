@@ -121,6 +121,9 @@ pub fn help_contexts(area: Area, shown: Option<&Tab>) -> Vec<Context> {
         Area::Console if matches!(shown, Some(Tab::Viewer(_, _) | Tab::GitHub { .. })) => {
             &[Context::Viewer, Context::Global]
         }
+        Area::Console if matches!(shown, Some(Tab::Driven(..))) => {
+            &[Context::Conversation, Context::Global]
+        }
         _ => footer_contexts(area),
     };
     here.to_vec()

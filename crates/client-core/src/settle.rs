@@ -24,6 +24,7 @@ const RULES: &[Rule] = &[
     content_focus,
     content_spot,
     prompt_shown,
+    driven_follow,
     console_area,
     console_dialog,
     console_listed,
@@ -189,7 +190,7 @@ fn tree_failing(state: &mut ViewState, effects: &mut Vec<Effect>) {
 
 /// The tree's rows are built from what the host listed.
 fn tree_rows(state: &mut ViewState, _: &mut Vec<Effect>) {
-    tree::build(&mut state.tree, &state.hosts);
+    tree::build(&mut state.tree, &state.hosts, &state.driven);
     tree::go_into(&mut state.tree);
     tree::land(&mut state.tree);
 }
@@ -430,6 +431,11 @@ pub(crate) fn sight(state: &ViewState, environment: &EnvironmentId) -> Sight {
             .collect(),
         ..shown_part
     }
+}
+
+/// Every session Adroit draws that a window shows has its events asked for.
+fn driven_follow(state: &mut ViewState, effects: &mut Vec<Effect>) {
+    crate::driven::follow(state, effects);
 }
 
 /// `state` with every rule applied once, and what the rules ask done.

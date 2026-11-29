@@ -44,6 +44,9 @@ pub enum Context {
     Details,
     /// The console while it shows a session.
     Console,
+    /// The console while it shows a session Adroit draws from its events,
+    /// before the motions over its conversation.
+    Conversation,
     Prompt,
     /// Before the area's bindings while a new session is shown.
     Draft,
@@ -65,12 +68,13 @@ pub enum Context {
 }
 
 impl Context {
-    pub const ALL: [Context; 15] = [
+    pub const ALL: [Context; 16] = [
         Context::Global,
         Context::Tree,
         Context::Filer,
         Context::Details,
         Context::Console,
+        Context::Conversation,
         Context::Prompt,
         Context::Draft,
         Context::Viewer,
@@ -89,6 +93,7 @@ impl Context {
             Context::Tree => "tree",
             Context::Details => "details",
             Context::Console => "console",
+            Context::Conversation => "conversation",
             Context::Prompt => "prompt",
             Context::Draft => "draft",
             Context::Viewer => "viewer",
@@ -109,6 +114,7 @@ impl Context {
             Context::Tree => "Tree",
             Context::Details => "Details",
             Context::Console => "Console",
+            Context::Conversation => "Conversation",
             Context::Prompt => "Prompt",
             Context::Draft => "New session",
             Context::Viewer => "Viewer",
@@ -130,6 +136,9 @@ impl Context {
             Context::Tree => "The tree of workspaces, their files and what runs in them.",
             Context::Details => "The panel on the right.",
             Context::Console => "The console while it shows a session.",
+            Context::Conversation => {
+                "The console while it shows a session Adroit draws from its events, before the motions over its conversation."
+            }
             Context::Prompt => "The prompt, before Neovim takes the key.",
             Context::Draft => "Before the area's bindings while a new session is shown.",
             Context::Viewer => "A viewer of an image, a movie, an HTML page or a PDF.",

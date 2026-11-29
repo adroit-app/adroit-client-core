@@ -55,6 +55,7 @@ fn every_other_area_follows_in_the_order_the_file_names_them() {
             Context::Filer,
             Context::Details,
             Context::Console,
+            Context::Conversation,
             Context::Prompt,
             Context::Draft,
             Context::Lightbox,

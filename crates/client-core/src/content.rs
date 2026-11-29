@@ -116,6 +116,9 @@ pub struct Drafts {
     pub options: HashMap<Tab, DraftOptions>,
     pub next: Option<DraftOptions>,
     pub last_profile: Option<ProfileId>,
+    /// The drafts whose session Adroit is to drive through its agent's
+    /// protocol and draw from its events.
+    pub driven: std::collections::HashSet<Tab>,
 }
 
 impl Drafts {

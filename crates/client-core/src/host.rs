@@ -186,6 +186,7 @@ pub(crate) fn close(state: &mut ViewState, environment: &EnvironmentId) -> Vec<E
         return Vec::new();
     }
     crate::content::forget_environment(&mut state.content, environment);
+    state.driven.forget(environment);
     crate::overlay::forget_daemon(state, environment);
     if state
         .tree

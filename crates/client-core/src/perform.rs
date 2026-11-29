@@ -243,6 +243,11 @@ pub(crate) fn perform(
             effects.push(end);
             effects
         }
+        Action::SessionStop if !on_list && matches!(thing, Some(Tab::Driven(..))) => {
+            crate::driven::stop(state).unwrap_or_default()
+        }
+        Action::SessionTui => crate::driven::open_tui(state),
+        Action::SessionInterrupt => crate::driven::interrupt(state),
         Action::SessionStop => step(state, Msg::ConfirmStop { selection: on_list }),
         Action::FileCopy
         | Action::FileMove
@@ -473,6 +478,7 @@ pub(crate) fn perform(
         | Action::WorkspaceNext
         | Action::WorkspacePrev
         | Action::SessionNew
+        | Action::SessionDrive
         | Action::ShellOpen
         | Action::NeovimOpen => step(state, Msg::Window(action)),
         Action::TerminalStop => match thing {

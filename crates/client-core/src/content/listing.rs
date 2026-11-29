@@ -93,6 +93,7 @@ pub(crate) fn listed(state: &mut ViewState) -> Vec<Effect> {
 /// or terminal brought back for the one the terminal host took with it.
 fn successor(listed: &Listed, tab: &Tab) -> Option<Tab> {
     match tab {
+        Tab::Driven(_, _) => None,
         Tab::Session(environment, id) => listed
             .sessions
             .iter()
@@ -127,6 +128,7 @@ pub fn waits_to_come_back(hosts: &Hosts, tab: &Tab) -> bool {
 /// `listed` to be brought back.
 fn waits(listed: &Listed, tab: &Tab) -> bool {
     let id = match tab {
+        Tab::Driven(_, _) => return false,
         Tab::Session(_, id) => id.clone(),
         Tab::Terminal(_, id) => adroit_model::daemon::hex(*id),
         Tab::Draft { .. }
@@ -147,6 +149,7 @@ fn listed_at(hosts: &Hosts, tab: &Tab) -> Option<Place> {
         .work(tab.environment())
         .and_then(|w| w.tree.listed.as_deref())?;
     match tab {
+        Tab::Driven(_, _) => None,
         Tab::Session(environment, id) => {
             nav::find(&listed.tree, id).map(|(p, _)| Place::at(environment, p))
         }

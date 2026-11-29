@@ -76,6 +76,10 @@ pub fn opens(item: &Item, tree: &Tree, local: bool) -> Opens {
             Tab::Session(environment.clone(), id.clone()),
             place_of(tree, item),
         ),
+        Item::Driven(environment, worktree, id) => Opens::Shows(
+            Tab::Driven(environment.clone(), id.clone()),
+            Some(Place::at(environment, worktree.clone())),
+        ),
         Item::Terminal(environment, id) => Opens::Shows(
             Tab::Terminal(environment.clone(), *id),
             place_of(tree, item),
@@ -163,6 +167,7 @@ pub fn copied(item: &Item, tree: &Tree, terminals: &[TerminalSession]) -> Option
         | Item::Across(..)
         | Item::Heading(..)
         | Item::GitHub(..)
+        | Item::Driven(..)
         | Item::GitHubItem(..)
         | Item::GitHubFailed(..) => None,
     }

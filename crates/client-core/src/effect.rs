@@ -104,6 +104,29 @@ pub enum Effect {
         after: Duration,
     },
 
+    /// Send `request` on the stream of the session `session` that the server
+    /// of `environment` drives.
+    Drive {
+        environment: EnvironmentId,
+        session: String,
+        request: adroit_protocol::SessionRequest,
+    },
+    /// Ask for the events of the session `session` of `environment` from
+    /// `from` on, and each as it happens.
+    Follow {
+        environment: EnvironmentId,
+        session: String,
+        from: u64,
+    },
+    /// Run `command` in `dir` on the server of `environment`, in a terminal
+    /// shown: the agent's own TUI of the session `session`.
+    RunTui {
+        environment: EnvironmentId,
+        session: String,
+        dir: PathBuf,
+        command: Vec<String>,
+    },
+
     // The content.
     /// Start a shell or a Neovim as asked.
     StartTerminal(TerminalAsk),

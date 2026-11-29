@@ -56,6 +56,22 @@ pub fn update(state: &mut ViewState, msg: Msg) -> Vec<Effect> {
         Msg::KeysHelpClose => chrome::close_keys_help(&mut state.chrome),
 
         Msg::Host { environment, event } => host::told(state, environment, event),
+        Msg::Sessions { environment, reply } => crate::driven::listed(state, environment, reply),
+        Msg::Driven {
+            environment,
+            session,
+            reply,
+        } => crate::driven::replied(state, environment, session, reply),
+        Msg::TuiOpened {
+            environment,
+            session,
+            terminal,
+        } => crate::driven::tui_opened(state, &environment, &session, terminal),
+        Msg::TuiFailed {
+            environment,
+            session,
+            error,
+        } => crate::driven::tui_failed(state, environment, session, error),
 
         Msg::Relist => state.hosts.ask_each(Request::Relist),
         Msg::Typed {
@@ -111,6 +127,7 @@ pub fn update(state: &mut ViewState, msg: Msg) -> Vec<Effect> {
         Msg::TabReveal(tab) => content::reveal(state, &tab),
         Msg::Replace { from, to } => content::replace(&mut state.content, &from, to),
         Msg::ShellClosed { environment, id } => {
+            let again = crate::driven::terminal_closed(state, &environment, id);
             let mut effects = content::shell_closed(
                 &mut state.content,
                 &environment,
@@ -124,6 +141,7 @@ pub fn update(state: &mut ViewState, msg: Msg) -> Vec<Effect> {
                     request: Request::TerminalClosed { id },
                 },
             );
+            effects.extend(again);
             effects
         }
         Msg::WindowDragStart { border, from, px } => {

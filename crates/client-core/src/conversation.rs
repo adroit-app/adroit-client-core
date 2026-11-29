@@ -631,6 +631,12 @@ impl Keys {
         }
     }
 
+    /// Whether the cursor is on an ask still open, which the answering keys
+    /// answer.
+    pub fn on_open_ask(&self, conversation: &Conversation) -> bool {
+        self.open_ask(conversation).is_some()
+    }
+
     fn open_ask<'c>(&self, conversation: &'c Conversation) -> Option<&'c Ask> {
         match conversation.parts().get(self.at.part)? {
             Part::Ask(ask) if ask.open => Some(ask),

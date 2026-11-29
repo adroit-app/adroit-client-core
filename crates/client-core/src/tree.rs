@@ -22,6 +22,7 @@ use crate::attention::Changes;
 use crate::chrome::status_line::{self, StatusLine};
 use crate::completion::{Completions, Viewed};
 use crate::content::{Showing, Tab};
+use crate::driven::DrivenView;
 use crate::effect::Effect;
 use crate::host::Hosts;
 use nav::{Folds, Heading, Item};
@@ -91,8 +92,9 @@ struct Built {
 }
 
 /// What the rows are built from: each environment by the patch its work is
-/// at, the filter, the folds and whether hidden files are listed.
-type BuiltFrom = (Vec<(EnvironmentId, Option<Seq>)>, String, Folds, bool);
+/// at, the filter, the folds, whether hidden files are listed, and how often
+/// the sessions the servers drive were listed.
+type BuiltFrom = (Vec<(EnvironmentId, Option<Seq>)>, String, Folds, bool, u64);
 
 /// A key on the tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -310,7 +312,7 @@ pub(crate) fn press(view: &mut TreeView, key: Key) -> Vec<Effect> {
 /// built: each environment's under its heading, then
 /// the sessions waiting on the user in all of them. A directory's entries
 /// come from what its environment's host listed of it.
-pub(crate) fn build(view: &mut TreeView, hosts: &Hosts) {
+pub(crate) fn build(view: &mut TreeView, hosts: &Hosts, driven: &DrivenView) {
     for (environment, host) in hosts.each() {
         view.folds
             .rest(environment, facts(host.work.as_ref()).tree());
@@ -323,6 +325,7 @@ pub(crate) fn build(view: &mut TreeView, hosts: &Hosts) {
         view.filter.clone(),
         view.folds.clone(),
         view.show_hidden,
+        driven.listed,
     );
     if view.built.from.as_ref() == Some(&from) {
         return;
@@ -353,13 +356,38 @@ pub(crate) fn build(view: &mut TreeView, hosts: &Hosts) {
                 }
                 entries
             };
+            let worktrees: Vec<PathBuf> = facts
+                .tree()
+                .worktrees()
+                .map(|w| w.worktree.path.clone())
+                .collect();
+            let in_worktree = |worktree: &Path| {
+                driven
+                    .in_worktree(environment, worktree, &worktrees)
+                    .filter(|d| nav::shown_by(&view.filter, &d.title()))
+                    .map(|d| d.summary.id.clone())
+                    .collect()
+            };
             rows.extend(nav::items(
                 environment,
                 &narrowed,
                 &view.folds,
                 &read as &dyn Fn(&Path) -> Vec<Entry>,
                 &facts.github,
+                &in_worktree as &dyn Fn(&Path) -> Vec<String>,
             ));
+            rows.extend(
+                driven
+                    .elsewhere(environment, &worktrees)
+                    .filter(|d| nav::shown_by(&view.filter, &d.title()))
+                    .map(|d| {
+                        Item::Driven(
+                            environment.clone(),
+                            PathBuf::from(&d.summary.dir),
+                            d.summary.id.clone(),
+                        )
+                    }),
+            );
         }
         view.built.narrowed.insert(environment.clone(), narrowed);
     }
@@ -639,6 +667,7 @@ pub(crate) fn sight(view: &TreeView, environment: &EnvironmentId) -> TreeSight {
 pub fn place_of_tab(tree: &Tree, terminals: &[TerminalSession], tab: &Tab) -> Option<Place> {
     let at = |worktree: &std::path::Path| Place::at(tab.environment(), worktree);
     match tab {
+        Tab::Driven(_, _) => None,
         Tab::Session(_, id) => nav::find(tree, id).map(|(p, _)| at(p)),
         Tab::Terminal(_, id) => terminals.iter().find(|s| s.id == *id).map(|s| at(&s.cwd)),
         Tab::Draft { worktree, .. } => Some(at(worktree)),
@@ -674,6 +703,7 @@ pub fn crumbs(showing: &Showing, work: Option<&WorkSnapshot>) -> Option<Crumbs> 
         .workspace_of(&place.worktree)
         .map(|w| (w.name.clone(), w.scratch));
     let target = match tab {
+        Tab::Driven(_, id) => id.chars().take(8).collect(),
         Tab::Session(_, id) => nav::find(tree, id)
             .map(|(_, s)| s.name.clone())
             .unwrap_or_else(|| id.clone()),

@@ -91,6 +91,9 @@ pub enum Action {
     SessionBringBack,
     RelayReview,
     RelayDecline,
+    SessionDrive,
+    SessionTui,
+    SessionInterrupt,
     SessionStop,
     SessionRename,
     SessionProfileNext,
@@ -394,6 +397,12 @@ pub static ACTIONS: &[ActionSpec] = &[
     S::new(A::SessionBringBack, "session.bring_back", "list what the terminal host took with it when it went, to bring a session or a shell back ([details](sessions.md#when-the-terminal-host-goes))").bar("Bring Back Sessions…", Icon::Restore),
     S::new(A::RelayReview, "relay.review", "read the words a session proposes to pass on to others as yours, to approve or decline them ([details](opening-sessions.md#your-words-passed-on))").bar("Review Words to Pass On…", Icon::UsersGroup),
     S::new(A::RelayDecline, "relay.decline", "pass on nothing of the words read").says("Decline"),
+    S::new(A::SessionDrive, "session.drive", "start a session Adroit drives through its agent's protocol and draws from its events, with the prompt ready to write its first message, where `session.new` would start one")
+        .bar("New Drawn Session", Icon::Message),
+    S::new(A::SessionTui, "session.tui", "open the session shown, one Adroit draws from its events, in its agent's own TUI in a terminal, while it is idle; it takes nothing from the window until that terminal ends, then goes on under Adroit again")
+        .bar("Open in Agent's TUI", Icon::Terminal),
+    S::new(A::SessionInterrupt, "session.interrupt", "interrupt the turn of the session shown, one Adroit draws from its events")
+        .bar("Interrupt Turn", Icon::CircleDot),
     S::new(A::SessionStop, "session.stop", "end a session Adroit runs after asking; Claude Code keeps its conversation, for `/resume` in a session started later; on a terminal's row, end that terminal")
         .bar("End…", Icon::PlayerStop)
         .row("End…", End),
@@ -715,6 +724,9 @@ mod tests {
             SessionBringBack,
             RelayReview,
             RelayDecline,
+            SessionDrive,
+            SessionTui,
+            SessionInterrupt,
             SessionStop,
             SessionRename,
             SessionProfileNext,

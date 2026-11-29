@@ -88,7 +88,10 @@ changes them ([keys](../keys.md)).
 | `session.bring_back` | Bring Back Sessions… | list what the terminal host took with it when it went, to bring a session or a shell back ([details](../sessions.md#when-the-terminal-host-goes)) |  |
 | `relay.review` | Review Words to Pass On… | read the words a session proposes to pass on to others as yours, to approve or decline them ([details](../opening-sessions.md#your-words-passed-on)) |  |
 | `relay.decline` |  | pass on nothing of the words read | `confirm`: `d` |
-| `session.stop` | End… | end a session Adroit runs after asking; Claude Code keeps its conversation, for `/resume` in a session started later; on a terminal's row, end that terminal | `global`: `Mod+Backspace`<br>`tree`: `X`<br>`console`: `X` |
+| `session.drive` | New Drawn Session | start a session Adroit drives through its agent's protocol and draws from its events, with the prompt ready to write its first message, where `session.new` would start one | `tree`: `S` |
+| `session.tui` | Open in Agent's TUI | open the session shown, one Adroit draws from its events, in its agent's own TUI in a terminal, while it is idle; it takes nothing from the window until that terminal ends, then goes on under Adroit again | `conversation`: `T` |
+| `session.interrupt` | Interrupt Turn | interrupt the turn of the session shown, one Adroit draws from its events | `conversation`: `Ctrl+c` |
+| `session.stop` | End… | end a session Adroit runs after asking; Claude Code keeps its conversation, for `/resume` in a session started later; on a terminal's row, end that terminal | `global`: `Mod+Backspace`<br>`tree`: `X`<br>`console`: `X`<br>`conversation`: `X` |
 | `session.rename` | Rename… | edit the name of a session Adroit runs in place; the tree shows it, and the session is sent Claude Code's `/rename` so its own interface says it too | `tree`: `R` |
 | `session.profile_next` | Next Profile of New Session | while a session not started yet is shown, switch the profile it is to start from to the next one ([details](../sessions.md#agents)) | `draft`: `Ctrl+g p` |
 | `session.profile_prev` | Previous Profile of New Session | while a session not started yet is shown, switch the profile it is to start from to the previous one ([details](../sessions.md#agents)) | `draft`: `Ctrl+g P` |
@@ -122,7 +125,7 @@ changes them ([keys](../keys.md)).
 | `console.pass_every_key` |  | send every key as it is until `Escape`; `Ctrl+c` sends `Escape` meanwhile | `console`: `Ctrl+g i`, `Ctrl+g Ctrl+i` |
 | `console.read` |  | read the console with Vim's keys, to move, search, select and yank in it, whatever it shows: a shell or a session showing a dialog too, whose keys are otherwise all its own; from a session's prompt, read the console above it | `global`: `Ctrl+q [` |
 | `prompt.focus` | Prompt | give the prompt the keys |  |
-| `prompt.write` |  | give the prompt the keys, and the key pressed with them | `tree`: `i`, `a`<br>`console`: `i`, `a`, `I`, `A`, `o`, `O` |
+| `prompt.write` |  | give the prompt the keys, and the key pressed with them | `tree`: `i`, `a`<br>`console`: `i`, `a`, `I`, `A`, `o`, `O`<br>`conversation`: `i`, `a`, `I`, `A`, `o`, `O` |
 | `prompt.send` | Send Prompt | send what the prompt holds |  |
 | `prompt.images` | Select Attached Image | select an attached image | `prompt`: `Mod+i` |
 | `prompt.take_suggestion` |  | on an empty prompt, send the key pressed to the session and then bring the session's input into the prompt, so a prompt Claude Code suggests is taken to edit; an agent whose input cannot be taken back gets the key alone. On a prompt holding text or images, the key, Tab when none, is typed into Neovim |  |
@@ -291,6 +294,7 @@ changes them ([keys](../keys.md)).
 "Ctrl+Enter" = "cursor.go"
 "h" = "cursor.fold"
 "n" = "session.new"
+"S" = "session.drive"
 "$" = "shell.open"
 "e" = "neovim.open"
 "O" = "session.resume"
@@ -380,6 +384,17 @@ changes them ([keys](../keys.md)).
 "o" = "prompt.write"
 "O" = "prompt.write"
 "X" = "session.stop"
+
+[conversation]
+"i" = "prompt.write"
+"a" = "prompt.write"
+"I" = "prompt.write"
+"A" = "prompt.write"
+"o" = "prompt.write"
+"O" = "prompt.write"
+"Ctrl+c" = "session.interrupt"
+"X" = "session.stop"
+"T" = "session.tui"
 
 [console.claude]
 "Tab" = "prompt.write"

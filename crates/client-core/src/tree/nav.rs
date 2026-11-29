@@ -43,6 +43,9 @@ pub enum Item {
     /// A heading of a worktree, holding the rows of one kind.
     Heading(EnvironmentId, PathBuf, Heading),
     Session(EnvironmentId, String),
+    /// A session the server drives through its agent's protocol, by id, in
+    /// the worktree it works in, or else in its own folder.
+    Driven(EnvironmentId, PathBuf, String),
     /// A shell or a Neovim adroit runs, by the daemon's id.
     Terminal(EnvironmentId, u128),
     /// A file or a directory of a worktree, under its Files heading.
@@ -90,6 +93,7 @@ impl Item {
             | Item::Across(environment, ..)
             | Item::Heading(environment, ..)
             | Item::Session(environment, _)
+            | Item::Driven(environment, ..)
             | Item::Terminal(environment, _)
             | Item::File { environment, .. }
             | Item::GitHub(environment, ..)

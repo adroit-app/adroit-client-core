@@ -13,6 +13,9 @@ use super::{Kept, KeptNode, KeptTab};
 pub enum Tab {
     /// A Claude Code session, by id.
     Session(EnvironmentId, String),
+    /// A session the server drives through its agent's protocol, drawn
+    /// from its events, by id.
+    Driven(EnvironmentId, String),
     /// A shell adroit started in a worktree, by the daemon's id.
     Terminal(EnvironmentId, u128),
     /// A session not started yet: the next prompt sent from here starts it.
@@ -89,6 +92,7 @@ impl Tab {
 
     pub fn environment(&self) -> &EnvironmentId {
         match self {
+            Tab::Driven(environment, _) => environment,
             Tab::Session(environment, _)
             | Tab::Terminal(environment, _)
             | Tab::Viewer(environment, _)
@@ -108,6 +112,7 @@ impl Tab {
 /// and an image drawn is gone with the window that kept it, so none is kept.
 pub fn kept_name(tab: &Tab) -> Option<String> {
     let name = match tab {
+        Tab::Driven(_, id) => format!("driven:{id}"),
         Tab::Session(_, id) => format!("session:{id}"),
         Tab::Terminal(_, id) => format!("terminal:{id:x}"),
         Tab::Draft { .. }
@@ -140,6 +145,9 @@ pub fn from_kept(name: &str, window: &EnvironmentId) -> Option<Tab> {
     };
     if let Some(id) = name.strip_prefix("session:") {
         return Some(Tab::Session(environment, id.to_string()));
+    }
+    if let Some(id) = name.strip_prefix("driven:") {
+        return Some(Tab::Driven(environment, id.to_string()));
     }
     let id = name.strip_prefix("terminal:")?;
     u128::from_str_radix(id, 16)
@@ -220,6 +228,7 @@ mod tests {
     fn a_session_s_or_a_shell_s_tab_is_kept_by_name_and_a_draft_s_or_a_drawn_image_s_is_not() {
         for tab in [
             Tab::Session(here(), "ab12".into()),
+            Tab::Driven(here(), "cd34".into()),
             Tab::Terminal(here(), 0xff),
         ] {
             let name = kept_name(&tab).unwrap();

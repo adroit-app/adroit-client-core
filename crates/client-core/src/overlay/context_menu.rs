@@ -76,6 +76,7 @@ pub fn entries(
     let close_tab = offer(Action::TabClose);
     let stop_terminal = offer(Action::TerminalStop);
     match target {
+        Target::Tab(Tab::Driven(_, _)) => vec![close_tab],
         Target::Row(Item::Gathered(row)) => {
             entries(&Target::Row((**row).clone()), session, own, reach)
         }
@@ -136,6 +137,7 @@ pub fn entries(
                 .chain(here)
                 .collect()
         }
+        Target::Row(Item::Driven(..)) => opens.into_iter().chain(here).collect(),
         Target::Row(Item::GitHubFailed(..)) => here.into_iter().collect(),
         Target::Row(Item::Environment(environment)) => {
             let machine = matches!(reach, Reach::Machine { .. });

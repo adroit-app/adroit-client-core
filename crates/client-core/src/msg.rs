@@ -102,6 +102,33 @@ pub enum Msg {
         event: Event,
     },
 
+    /// The server of `environment` said `reply` on its list of the sessions
+    /// it drives through their agents' protocols.
+    Sessions {
+        environment: EnvironmentId,
+        reply: adroit_protocol::SessionsReply,
+    },
+    /// The server of `environment` said `reply` on the stream of the session
+    /// `session` it drives.
+    Driven {
+        environment: EnvironmentId,
+        session: String,
+        reply: adroit_protocol::SessionReply,
+    },
+    /// The agent's own TUI of the session `session` runs in the terminal
+    /// `terminal`.
+    TuiOpened {
+        environment: EnvironmentId,
+        session: String,
+        terminal: u128,
+    },
+    /// The agent's own TUI of the session `session` could not be started.
+    TuiFailed {
+        environment: EnvironmentId,
+        session: String,
+        error: String,
+    },
+
     // The work.
     /// List the sessions again now, looking afresh at where they run.
     Relist,

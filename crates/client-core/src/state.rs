@@ -6,6 +6,7 @@ use crate::config::Config;
 use crate::console::ConsoleView;
 use crate::content::ContentView;
 use crate::details::Details;
+use crate::driven::DrivenView;
 use crate::host::Hosts;
 use crate::overlay::Overlays;
 use crate::picker::PickerView;
@@ -24,6 +25,8 @@ pub struct ViewState {
     pub overlays: Overlays,
     pub console: ConsoleView,
     pub prompt: PromptView,
+    /// The sessions the servers drive through their agents' protocols.
+    pub driven: DrivenView,
 }
 
 impl Default for ViewState {
@@ -39,6 +42,7 @@ impl Default for ViewState {
             overlays: Overlays::default(),
             console: ConsoleView::default(),
             prompt: PromptView::default(),
+            driven: DrivenView::default(),
         };
         let settings = &state.config.settings;
         crate::details::follow_settings(
