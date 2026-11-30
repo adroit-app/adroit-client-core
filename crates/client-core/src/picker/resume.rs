@@ -4,8 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use adroit_model::naming::{fresh_name, label_from};
-use adroit_model::profile::ProfileId;
-use adroit_model::{AgentPermissions, EnvironmentId, Past};
+use adroit_model::{EnvironmentId, Past};
 use adroit_protocol::{PastSight, WorkSnapshot};
 
 use super::fuzzy::{Query, best};
@@ -152,9 +151,9 @@ pub(super) fn choose(state: &mut ViewState, at: usize) -> Vec<Effect> {
         dir: past.cwd,
         scratch: false,
         name,
-        profile: ProfileId::builtin(past.agent),
+        profile: None,
         model: None,
-        permissions: AgentPermissions::default(),
+        permissions: None,
         resume: Some(past.id),
         prompt: None,
     };

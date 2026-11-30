@@ -215,13 +215,13 @@ fn choosing_a_conversation_no_session_goes_on_in_starts_one_on_it_with_no_prompt
                 dir,
                 resume: Some(resume),
                 name: Some(_),
-                profile: Some(profile),
+                profile: None,
+                permissions: None,
                 ..
             })] if *environment == crate::testing::here()
                 && agent == "codex"
                 && dir == "/r/src"
                 && *resume == chosen.id
-                && profile == "codex"
         ),
         "{requests:?}"
     );

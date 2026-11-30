@@ -542,7 +542,6 @@ fn a_draft_starts_a_driven_session_with_its_first_prompt_in_its_worktree() {
     let run = drafted();
     let draft = run.state().content.active().cloned().unwrap();
     assert!(matches!(draft, Tab::Draft { .. }), "{draft:?}");
-    let profile = crate::content::profile_of(run.state(), Some(&draft));
     let run = run.send_all(written("name: Fix it\nmake the tests pass", draft));
     let requests = drives(run.last_effects());
     assert!(
@@ -552,15 +551,14 @@ fn a_draft_starts_a_driven_session_with_its_first_prompt_in_its_worktree() {
                 SessionRequest::Start {
                     dir,
                     name: Some(name),
-                    profile: Some(started),
-                    permissions: Some(adroit_model::AgentPermissions::Default),
+                    profile: None,
+                    permissions: None,
                     scratch: false,
                     ..
                 },
                 SessionRequest::Prompt { text, .. },
             ] if dir == &format!("{REPO}/a")
                 && name == "fix-it"
-                && started == profile.as_str()
                 && text == "make the tests pass"
         ),
         "{requests:?}"
@@ -734,4 +732,40 @@ fn a_session_is_named_by_its_code_and_knows_the_code_of_the_one_that_started_it(
     assert_eq!(d.parent().map(|c| c.to_string()).as_deref(), Some("a2b3"));
     let bare = run.send(listed(vec![summary("d", "/w")]));
     assert_eq!(bare.state().driven.get(&here(), "d").unwrap().code(), None);
+}
+
+#[test]
+fn a_start_asks_for_the_profile_and_permissions_chosen_for_its_draft() {
+    const PROFILES: &str = "profile = \"claude\"\n[[profiles]]\nid = \"claude\"\nagent = \"claude\"\n[[profiles]]\nid = \"work\"\nname = \"Work\"\nagent = \"claude\"\nhome = \"/w\"\n";
+    let draft = Tab::draft(here(), format!("{REPO}/a"));
+    let run =
+        Scenario::new()
+            .event(worktree_a().with(|w| {
+                w.config.settings = Some(crate::config::testing::settings_file(PROFILES))
+            }))
+            .send(show(draft.clone()))
+            .send(Msg::DraftOptions {
+                tab: Some(draft.clone()),
+                options: crate::content::DraftOptions {
+                    profile: Some("work".parse().unwrap()),
+                    permissions: adroit_model::AgentPermissions::ReadOnly,
+                    ..Default::default()
+                },
+            })
+            .send_all(written("look", draft));
+    assert!(
+        matches!(
+            drives(run.last_effects()).as_slice(),
+            [
+                SessionRequest::Start {
+                    profile: Some(profile),
+                    permissions: Some(adroit_model::AgentPermissions::ReadOnly),
+                    ..
+                },
+                ..
+            ] if profile == "work"
+        ),
+        "{:?}",
+        run.last_effects()
+    );
 }

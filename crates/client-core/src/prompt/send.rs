@@ -122,16 +122,22 @@ fn start(state: &mut ViewState, draft: Tab, taken: Taken) -> Vec<Effect> {
         .get(&draft)
         .cloned()
         .unwrap_or_default();
+    let agent = crate::content::agent_of(state, Some(&draft));
+    // What the server takes when nothing is asked is the agent's default
+    // profile and that profile's own permissions, so only a choice that
+    // differs is asked for.
+    let profile = Some(crate::content::profile_of(state, Some(&draft)))
+        .filter(|p| *p != state.config.settings.profile_of(agent).id);
+    let permissions =
+        Some(options.permissions).filter(|p| *p != adroit_model::AgentPermissions::Default);
     let starting = crate::driven::Starting {
-        agent: crate::content::agent_of(state, Some(&draft))
-            .key()
-            .to_string(),
+        agent: agent.key().to_string(),
         scratch: worktree == crate::picker::scratch_of(state, &environment),
         dir: worktree,
         name,
-        profile: crate::content::profile_of(state, Some(&draft)),
+        profile,
         model: options.model,
-        permissions: options.permissions,
+        permissions,
         resume: None,
         prompt: Some((text, taken.images.clone())),
     };

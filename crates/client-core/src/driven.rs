@@ -453,9 +453,11 @@ pub(crate) struct Starting {
     /// It runs in a folder of its own under the server's scratch folder.
     pub scratch: bool,
     pub name: String,
-    pub profile: ProfileId,
+    /// The profile asked for, none for the agent's default one.
+    pub profile: Option<ProfileId>,
     pub model: Option<String>,
-    pub permissions: AgentPermissions,
+    /// The permissions asked for, none for the profile's own.
+    pub permissions: Option<AgentPermissions>,
     /// The agent's conversation it goes on with, none for a new one.
     pub resume: Option<String>,
     /// Its first prompt, with the image files sent with it; none to wait
@@ -484,13 +486,13 @@ pub(crate) fn start(
     } = starting;
     let id = SessionId::new().to_string();
     let dir = dir.to_string_lossy().into_owned();
-    let profile = profile.as_str().to_string();
+    let profile = profile.map(|p| p.as_str().to_string());
     let summary = SessionSummary {
         id: id.clone(),
         agent: agent.clone(),
         dir: dir.clone(),
         name: Some(name.clone()),
-        profile: Some(profile.clone()),
+        profile: profile.clone(),
         conversation: resume.clone(),
         running: false,
         working: false,
@@ -516,8 +518,8 @@ pub(crate) fn start(
             resume,
             name: Some(name),
             permission_mode: None,
-            profile: Some(profile),
-            permissions: Some(permissions),
+            profile,
+            permissions,
             scratch,
         },
     }];
