@@ -210,14 +210,15 @@ fn files(tool: &Tool) -> Vec<(String, Touch)> {
     input.chain(diffs).collect()
 }
 
-/// `path` as an absolute path, a relative one taken from `dir`.
+/// `path` as an absolute path, a relative one taken from `dir`. Both are the
+/// server's, written as it writes them, so they are joined as text rather
+/// than by the rules of the computer the window runs on.
 fn absolute(path: &str, dir: &Path) -> String {
-    let p = Path::new(path);
-    if p.is_absolute() {
-        path.to_string()
-    } else {
-        dir.join(p).display().to_string()
+    if path.starts_with('/') {
+        return path.to_string();
     }
+    let dir = dir.to_string_lossy();
+    format!("{}/{path}", dir.trim_end_matches('/'))
 }
 
 /// The subagent `tool` started, as the tool calls under it tell of it, for
