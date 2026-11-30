@@ -24,6 +24,7 @@ fn summary(id: &str, dir: &str) -> SessionSummary {
         working: false,
         waiting: false,
         last: 0,
+        ..Default::default()
     }
 }
 

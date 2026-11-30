@@ -406,6 +406,7 @@ pub(crate) fn start(
         working: false,
         waiting: false,
         last: 0,
+        ..Default::default()
     };
     state
         .driven
@@ -424,6 +425,7 @@ pub(crate) fn start(
             model,
             resume: None,
             name,
+            permission_mode: None,
         },
     }];
     effects.extend(prompt(state, environment, &id, text));
@@ -525,6 +527,7 @@ fn again(state: &mut ViewState, environment: EnvironmentId, id: &str) -> Vec<Eff
             model: None,
             resume: None,
             name: None,
+            permission_mode: None,
         },
     }]
 }
