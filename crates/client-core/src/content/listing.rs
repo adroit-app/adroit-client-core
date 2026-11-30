@@ -7,6 +7,7 @@ use adroit_model::EnvironmentId;
 use adroit_protocol::Listed;
 
 use super::{Content, Kept, Tab, from_kept};
+use crate::driven::DrivenView;
 use crate::effect::Effect;
 use crate::host::Hosts;
 use crate::state::ViewState;
@@ -34,9 +35,28 @@ impl Restore {
     }
 
     /// What to keep for the next run while the windows are as they came
-    /// back: the content kept, tabs of environments not listed yet with it.
+    /// back, or nothing came back yet and none is open: the content kept,
+    /// tabs of environments not listed yet with it.
     pub(crate) fn kept_while_unchanged(&self, windows: &Content<Tab>) -> Option<&Kept<String>> {
-        (self.made.as_ref() == Some(windows)).then_some(&self.kept)
+        self.unchanged(windows).then_some(&self.kept)
+    }
+
+    /// Whether `windows` are as the content last came back, or empty before
+    /// any came back.
+    fn unchanged(&self, windows: &Content<Tab>) -> bool {
+        self.made
+            .as_ref()
+            .map_or(windows.is_empty(), |made| made == windows)
+    }
+
+    /// Whether the kept content has a tab of a session `environment`'s server
+    /// drives, `window`'s for a tab kept without one.
+    fn drives_in(&self, environment: &EnvironmentId, window: &EnvironmentId) -> bool {
+        Content::from_kept(self.kept.clone(), Some)
+            .shown()
+            .into_iter()
+            .filter_map(|name| from_kept(name, window))
+            .any(|tab| matches!(&tab, Tab::Driven(e, _) if e == environment))
     }
 
     /// The environments the kept content has a tab of, `window`'s for a tab
@@ -58,7 +78,21 @@ pub(crate) fn listed(state: &mut ViewState) -> Vec<Effect> {
     let mut effects = Vec::new();
     for environment in environments {
         effects.extend(listed_in(state, &environment));
+        // The sessions a server drives are listed apart from the work, and
+        // a tab of one comes back only once they are.
+        let listed = state
+            .hosts
+            .work(&environment)
+            .is_some_and(|w| w.tree.listed.is_some());
+        let waits_for_sessions = state.content.restore.as_ref().is_some_and(|r| {
+            r.drives_in(&environment, &state.hosts.environment)
+                && state.driven.environments().all(|e| *e != environment)
+        });
+        if listed && !waits_for_sessions {
+            restore_listed(state, &environment);
+        }
     }
+
     effects
 }
 
@@ -107,23 +141,23 @@ fn waits(listed: &Listed, tab: &Tab) -> bool {
     }
 }
 
-/// Where `tab` is in what `hosts` list, none for a tab nothing listed
-/// shows.
-fn listed_at(hosts: &Hosts, tab: &Tab) -> Option<Place> {
+/// Where `tab` is in what `hosts` list, or `driven` for a session a server
+/// drives; none for a tab nothing listed shows.
+fn listed_at(hosts: &Hosts, driven: &DrivenView, tab: &Tab) -> Option<Place> {
     let listed = hosts
         .work(tab.environment())
         .and_then(|w| w.tree.listed.as_deref())?;
     match tab {
+        Tab::Driven(environment, id) => driven
+            .get(environment, id)
+            .map(|shown| super::place_of_driven(&listed.tree, environment, shown)),
+
         Tab::Terminal(environment, id) => listed
             .terminals
             .iter()
             .find(|s| s.id == *id)
             .map(|s| Place::at(environment, s.cwd.clone())),
-        Tab::Driven(_, _)
-        | Tab::Draft { .. }
-        | Tab::Viewer(_, _)
-        | Tab::Editor(_, _)
-        | Tab::GitHub { .. } => None,
+        Tab::Draft { .. } | Tab::Viewer(_, _) | Tab::Editor(_, _) | Tab::GitHub { .. } => None,
     }
 }
 
@@ -168,7 +202,6 @@ fn listed_in(state: &mut ViewState, environment: &EnvironmentId) -> Vec<Effect> 
     if seen && state.config.settings.notify_waiting && !proposed.is_empty() {
         effects.push(Effect::NotifyWaiting(proposed));
     }
-    restore_listed(state, environment);
     state.content.restored = true;
     effects
 }
@@ -185,15 +218,12 @@ fn restore_listed(state: &mut ViewState, environment: &EnvironmentId) {
         view.restore = Some(restore);
         return;
     }
-    let unchanged = restore
-        .made
-        .as_ref()
-        .map_or(view.windows.is_empty(), |made| *made == view.windows);
-    if !unchanged {
+    if !restore.unchanged(&view.windows) {
         return;
     }
     let own = &state.hosts.environment;
     let hosts = &state.hosts;
+    let driven = &state.driven;
     let listed = &restore.listed;
     let was = view.active().cloned();
     view.windows = Content::from_kept(restore.kept.clone(), |name| {
@@ -203,8 +233,9 @@ fn restore_listed(state: &mut ViewState, environment: &EnvironmentId) {
             .and_then(|w| w.tree.listed.as_deref());
         match listing.and_then(|l| successor(l, &tab)) {
             Some(next) => Some(next),
-            None => (listed_at(hosts, &tab).is_some() || listing.is_some_and(|l| waits(l, &tab)))
-                .then_some(tab),
+            None => (listed_at(hosts, driven, &tab).is_some()
+                || listing.is_some_and(|l| waits(l, &tab)))
+            .then_some(tab),
         }
     });
     restore.made = Some(view.windows.clone());
@@ -213,7 +244,7 @@ fn restore_listed(state: &mut ViewState, environment: &EnvironmentId) {
     if now != was
         && let Some(tab) = now
     {
-        view.place = listed_at(hosts, &tab);
+        view.place = listed_at(hosts, driven, &tab);
     }
     if !done {
         view.restore = Some(restore);

@@ -4,11 +4,13 @@ use std::path::{Path, PathBuf};
 use adroit_model::files::Entry;
 use adroit_model::github::{Listing, Repository};
 use adroit_model::testing::{self, TreeBuilder};
-use adroit_model::{EnvironmentId, TerminalProgram, TerminalSession, Tree, Wait, inbox};
+use adroit_model::{EnvironmentId, TerminalProgram, TerminalSession, Tree};
 
 use super::*;
 use crate::content::Tab;
-use crate::testing::here;
+use crate::driven::Driven;
+use crate::state::ViewState;
+use crate::testing::{DrivenBuilder, driven, drives, here};
 use crate::tree::Place;
 
 #[test]
@@ -35,18 +37,59 @@ fn the_same_session_in_two_environments_is_two_rows() {
 
 const OAUTH: &str = "/api/.claude/worktrees/oauth";
 
-/// `api` is a repository with sessions in its main checkout and in a
-/// worktree; `web` one with sessions only in its main checkout; `tmp` is
-/// outside git.
+/// `api` is a repository with its main checkout and a worktree, `web` one
+/// with its main checkout alone, and `tmp` is outside git; the sessions of
+/// [`SESSIONS`] work in each.
 fn tree() -> Tree {
+    places().build()
+}
+
+/// What [`tree`] is built from.
+fn places() -> TreeBuilder {
     repositories()
         .found("/tmp", None)
-        .session(testing::session("a").cwd("/api").working())
-        .session(testing::session("b").cwd("/api").waiting(Wait::Permission))
-        .session(testing::session("o").cwd(OAUTH))
-        .session(testing::session("c").cwd("/web"))
-        .session(testing::session("z").cwd("/tmp").waiting(Wait::Input))
-        .build()
+        .kept("/api")
+        .kept("/web")
+        .kept("/tmp")
+        .listed(testing::worktree(OAUTH, "/api", "oauth"))
+}
+
+/// The sessions the server drives in [`tree`], each by its id and its
+/// folder: `a` at work and `b` waiting in `api`'s main checkout, `o` in its
+/// worktree, `c` in `web`, `z` waiting in `tmp`.
+const SESSIONS: &[(&str, &str)] = &[
+    ("a", "/api"),
+    ("b", "/api"),
+    ("o", OAUTH),
+    ("c", "/web"),
+    ("z", "/tmp"),
+];
+
+/// The sessions of [`SESSIONS`] waiting on the user, as the inbox lists them.
+fn waiting() -> Vec<(EnvironmentId, String)> {
+    ["b", "z"].map(|id| (here(), id.to_string())).to_vec()
+}
+
+/// A window whose server drives `sessions`.
+fn driving(sessions: Vec<DrivenBuilder>) -> ViewState {
+    let mut state = ViewState::default();
+    crate::update::step(&mut state, drives(sessions));
+    state
+}
+
+/// A window whose server drives [`SESSIONS`], each called by its id.
+fn every() -> ViewState {
+    driving(
+        SESSIONS
+            .iter()
+            .map(|(id, dir)| driven(id).dir(*dir).name(*id))
+            .collect(),
+    )
+}
+
+/// The sessions `state` lists, as the tree's rules take them.
+fn listed_in(state: &ViewState) -> Vec<&Driven> {
+    state.driven.of(&here()).collect()
 }
 
 /// The main checkouts of `api` and `web`, and `api`'s `oauth` worktree.
@@ -156,10 +199,13 @@ fn a_workspace_where_nothing_runs_starts_folded_and_keeps_how_it_was_folded() {
     let t = repositories()
         .checkout("/idle", "/idle", "main")
         .kept("/idle")
-        .session(testing::session("c").cwd("/web"))
+        .kept("/web")
         .build();
+    let occupied = |dirs: &[&str]| -> std::collections::HashSet<PathBuf> {
+        dirs.iter().map(PathBuf::from).collect()
+    };
     let mut folds = Folds::default();
-    folds.rest(&here(), &t);
+    folds.rest(&here(), &t, &occupied(&["/web"]));
     assert!(folds.is_open(&ws("/web")));
     assert!(!folds.is_open(&ws("/idle")));
     let got = rows(&t, &folds);
@@ -169,18 +215,9 @@ fn a_workspace_where_nothing_runs_starts_folded_and_keeps_how_it_was_folded() {
 
     folds.toggle(&ws("/idle"));
     folds.toggle(&ws("/web"));
-    let busy = repositories()
-        .checkout("/idle", "/idle", "main")
-        .kept("/idle")
-        .session(testing::session("i").cwd("/idle"))
-        .build();
-    folds.rest(&here(), &busy);
+    folds.rest(&here(), &t, &occupied(&["/idle"]));
     assert!(folds.is_open(&ws("/idle")));
-    let t = repositories()
-        .checkout("/idle", "/idle", "main")
-        .kept("/idle")
-        .build();
-    folds.rest(&here(), &t);
+    folds.rest(&here(), &t, &occupied(&[]));
     assert!(folds.is_open(&ws("/idle")));
     assert!(!folds.is_open(&ws("/web")));
 }
@@ -196,22 +233,38 @@ fn a_workspace_comes_open_once_something_runs_in_it() {
         .kept("/idle")
         .terminal(testing::shell(1, "/idle"))
         .build();
+    let none = std::collections::HashSet::new();
     let mut folds = Folds::default();
-    folds.rest(&here(), &idle);
+    folds.rest(&here(), &idle, &none);
     assert!(!folds.is_open(&ws("/idle")));
-    folds.rest(&here(), &busy);
+    folds.rest(&here(), &busy, &none);
+    assert!(folds.is_open(&ws("/idle")));
+}
+
+#[test]
+fn a_workspace_where_only_a_session_the_server_drives_works_does_not_start_folded() {
+    let idle = repositories()
+        .checkout("/idle", "/idle", "main")
+        .kept("/idle")
+        .build();
+    let mut folds = Folds::default();
+    folds.rest(&here(), &idle, &[PathBuf::from("/idle")].into());
     assert!(folds.is_open(&ws("/idle")));
 }
 
 #[test]
 fn a_gathered_row_opens_and_copies_what_its_own_row_does() {
     let t = tree();
+    let state = every();
     let row = gathered_session("o");
     assert_eq!(opens(&row, &t, true), opens(&session("o"), &t, true));
-    assert_eq!(copied(&row, &[]), copied(&session("o"), &[]));
+    assert_eq!(
+        copied(&row, &[], &state.driven),
+        copied(&session("o"), &[], &state.driven)
+    );
     assert_eq!(stands_for(&row, &[]), stands_for(&session("o"), &[]));
     assert_eq!(place_of(&t, &row), Some(at(OAUTH)));
-    assert!(!holds(&row));
+    assert!(!holds(&row, &Folds::default()));
 }
 
 /// A worktree's headings with the rows under each, its files folded.
@@ -225,24 +278,42 @@ fn group(path: &str, sessions: &[Item], shells: &[Item]) -> Vec<Item> {
     .concat()
 }
 
-/// The sessions the server drives in `worktree`: each `tree` lists there,
-/// by its id, so a test's tree says where the sessions work.
-fn driven_in(tree: &Tree, worktree: &Path) -> Vec<String> {
-    tree.worktrees()
-        .filter(|w| w.worktree.path == worktree)
-        .flat_map(|w| w.sessions.iter().map(|s| s.id.clone()))
+/// The ids of `sessions` that work in `worktree`, the innermost of `tree`'s
+/// worktrees their folder is in.
+fn driven_in(tree: &Tree, sessions: &[(&str, &str)], worktree: &Path) -> Vec<String> {
+    let worktrees: Vec<PathBuf> = tree.worktrees().map(|w| w.worktree.path.clone()).collect();
+    sessions
+        .iter()
+        .filter(|(_, dir)| {
+            adroit_model::innermost(worktrees.iter(), Path::new(dir)).is_some_and(|w| w == worktree)
+        })
+        .map(|(id, _)| id.to_string())
         .collect()
 }
 
 /// The rows of `tree`, `read` listing the files of a directory and `github`
-/// what is open there, its sessions driven where it lists them.
+/// what is open there, with `sessions` driven where they work.
+fn rows_driving(
+    tree: &Tree,
+    sessions: &[(&str, &str)],
+    folds: &Folds,
+    read: &dyn Fn(&Path) -> Vec<Entry>,
+    github: &BTreeMap<PathBuf, Repository>,
+) -> Vec<Item> {
+    items(&here(), tree, folds, read, github, &|w| {
+        driven_in(tree, sessions, w)
+    })
+}
+
+/// The rows of `tree`, `read` listing the files of a directory and `github`
+/// what is open there, with [`SESSIONS`] driven where they work.
 fn listed_rows(
     tree: &Tree,
     folds: &Folds,
     read: &dyn Fn(&Path) -> Vec<Entry>,
     github: &BTreeMap<PathBuf, Repository>,
 ) -> Vec<Item> {
-    items(&here(), tree, folds, read, github, &|w| driven_in(tree, w))
+    rows_driving(tree, SESSIONS, folds, read, github)
 }
 
 /// The rows of `tree` with no file anywhere.
@@ -253,10 +324,22 @@ fn rows(tree: &Tree, folds: &Folds) -> Vec<Item> {
 /// The rows of `tree` followed, as the tree view lists them, by those of
 /// the sessions waiting on the user.
 fn rows_and_waiting(tree: &Tree, folds: &Folds) -> Vec<Item> {
-    let waiting = inbox(tree)
+    let waiting = waiting()
         .into_iter()
-        .map(|i| Item::Waiting(here(), i.session.id));
+        .map(|(environment, id)| Item::Waiting(environment, id));
     rows(tree, folds).into_iter().chain(waiting).collect()
+}
+
+/// `tree` narrowed by `text`, keeping the worktrees where a session of
+/// [`SESSIONS`] the filter names works, as the tree keeps them.
+fn narrowed_by(tree: &Tree, text: &str) -> Tree {
+    let worktrees: Vec<PathBuf> = tree.worktrees().map(|w| w.worktree.path.clone()).collect();
+    let kept = SESSIONS
+        .iter()
+        .filter(|(id, _)| shown_by(text, id))
+        .filter_map(|(_, dir)| adroit_model::innermost(worktrees.iter(), Path::new(dir)).cloned())
+        .collect();
+    narrowed(tree, text, &kept)
 }
 
 fn file(worktree: &str, path: &str, dir: bool) -> Item {
@@ -378,7 +461,7 @@ fn an_unfolded_listing_holds_what_was_read_or_one_row_saying_why_it_was_not() {
         "not read yet"
     );
     assert_eq!(place_of(&t, &pull(2)), Some(at("/api")));
-    assert!(!holds(&pull(2)));
+    assert!(!holds(&pull(2), &Folds::default()));
 }
 
 #[test]
@@ -478,32 +561,25 @@ fn each_workspace_lists_its_worktrees_headings_and_rows() {
     assert_eq!(got, expected);
 }
 
-/// `a` runs in the main checkout of `api` and opened `o`, which runs in
-/// the `oauth` worktree, and `w`, which runs in `web`.
-fn opening_tree(opener_listed: bool) -> Tree {
-    let opener = adroit_model::SessionId::new();
-    let opened = |id: &str, cwd: &str| {
-        testing::session(id)
-            .cwd(cwd)
-            .working()
-            .delegation(adroit_model::SessionId::new())
-            .parent(opener)
-    };
-    let t = repositories()
-        .session(opened("o", OAUTH))
-        .session(opened("w", "/web"));
-    let a = testing::session("a")
-        .cwd("/api")
-        .working()
-        .delegation(opener);
-    if opener_listed { t.session(a) } else { t }.build()
-}
+/// `a` works in the main checkout of `api` and opened `o`, which works in
+/// the `oauth` worktree, and `w`, which works in `web`; the codes they are
+/// opened by are the server's, which the tree's rows leave to the window.
+const OPENING: &[(&str, &str)] = &[("a", "/api"), ("o", OAUTH), ("w", "/web")];
 
 #[test]
-fn an_opened_session_is_listed_where_it_runs_whether_the_one_that_opened_it_is_listed_or_not() {
+fn an_opened_session_is_listed_where_it_works_whether_the_one_that_opened_it_is_listed_or_not() {
+    let t = repositories()
+        .kept("/api")
+        .kept("/web")
+        .listed(testing::worktree(OAUTH, "/api", "oauth"))
+        .build();
     let web = [vec![ws("/web")], group("/web", &[session("w")], &[])].concat();
+    let none = BTreeMap::new();
+    let listed = |sessions: &[(&str, &str)]| {
+        rows_driving(&t, sessions, &Folds::default(), &|_| Vec::new(), &none)
+    };
     assert_eq!(
-        rows(&opening_tree(true), &Folds::default()),
+        listed(OPENING),
         [
             vec![ws("/api")],
             gathered("/api", &["a", "o"], &[]),
@@ -513,11 +589,11 @@ fn an_opened_session_is_listed_where_it_runs_whether_the_one_that_opened_it_is_l
         .concat()
     );
     assert_eq!(
-        rows(&opening_tree(false), &Folds::default()),
+        listed(&OPENING[1..]),
         [
             vec![ws("/api")],
             gathered("/api", &["o"], &[]),
-            vec![worktree(OAUTH)],
+            vec![worktree("/api"), worktree(OAUTH)],
             web,
         ]
         .concat()
@@ -579,7 +655,7 @@ fn a_selected_row_that_leaves_gives_way_to_the_same_session_s_or_the_shown_tab_s
 #[test]
 fn a_filter_keeps_the_sessions_whose_names_match_and_the_rows_above_them() {
     let t = tree();
-    let list = rows(&narrowed(&t, "o"), &Folds::default());
+    let list = rows(&narrowed_by(&t, "o"), &Folds::default());
     // The worktree oauth is named with an o, and keeps all it holds.
     assert_eq!(
         list,
@@ -595,14 +671,14 @@ fn a_filter_keeps_the_sessions_whose_names_match_and_the_rows_above_them() {
 #[test]
 fn an_empty_filter_keeps_everything_and_one_matching_nothing_keeps_nothing() {
     let t = tree();
-    assert_eq!(narrowed(&t, ""), t);
-    assert_eq!(rows(&narrowed(&t, "nothing"), &Folds::default()), []);
+    assert_eq!(narrowed_by(&t, ""), t);
+    assert_eq!(rows(&narrowed_by(&t, "nothing"), &Folds::default()), []);
 }
 
 #[test]
 fn a_filter_naming_a_workspace_keeps_all_beneath_it() {
     let t = tree();
-    let web = rows(&narrowed(&t, "web"), &Folds::default());
+    let web = rows(&narrowed_by(&t, "web"), &Folds::default());
     assert_eq!(
         web,
         [vec![ws("/web")], group("/web", &[session("c")], &[])].concat()
@@ -693,8 +769,7 @@ fn stepping_clamps_at_both_ends() {
 
 #[test]
 fn the_next_waiting_session_wraps_around() {
-    let t = tree();
-    let ib: Vec<_> = inbox(&t).into_iter().map(|i| (here(), i)).collect();
+    let ib = waiting();
     let next = |current: Option<&str>, forward| {
         next_waiting(&ib, current.map(|id| (&ib[0].0, id)), forward).map(|(_, id)| id)
     };
@@ -706,11 +781,10 @@ fn the_next_waiting_session_wraps_around() {
 
 #[test]
 fn the_same_session_id_waiting_in_two_environments_is_two_stops() {
-    let t = tree();
     let there = EnvironmentId::new("there");
     let ib: Vec<_> = [here(), there.clone()]
         .into_iter()
-        .flat_map(|e| inbox(&t).into_iter().map(move |i| (e.clone(), i)))
+        .flat_map(|e| waiting().into_iter().map(move |(_, id)| (e.clone(), id)))
         .collect();
     assert_eq!(
         next_waiting(&ib, Some((&here(), "z")), true),
@@ -725,8 +799,10 @@ fn the_same_session_id_waiting_in_two_environments_is_two_stops() {
 #[test]
 fn the_next_session_goes_down_the_tree_and_wraps_around() {
     let t = tree();
+    let state = every();
+    let sessions = listed_in(&state);
     let shown = |id: &str| Some(tab(id));
-    let next = |id: &str, forward| next_session(&t, shown(id).as_ref(), None, forward);
+    let next = |id: &str, forward| next_session(&t, &sessions, shown(id).as_ref(), None, forward);
     for (from, forward, to) in [
         ("a", true, "b"),
         ("b", true, "o"),
@@ -743,36 +819,50 @@ fn the_next_session_goes_down_the_tree_and_wraps_around() {
 #[test]
 fn a_tab_without_a_session_stands_after_the_sessions_of_its_worktree() {
     let t = tree();
+    let state = every();
+    let sessions = listed_in(&state);
     let shell = Some(Tab::Terminal(here(), 1));
-    let next = |path: &str, forward| next_session(&t, shell.as_ref(), Some(&at(path)), forward);
+    let next =
+        |path: &str, forward| next_session(&t, &sessions, shell.as_ref(), Some(&at(path)), forward);
     assert_eq!(next("/api", true).as_deref(), Some("o"));
     assert_eq!(next("/api", false).as_deref(), Some("b"));
     assert_eq!(next(OAUTH, true).as_deref(), Some("z"));
     assert_eq!(next("/web", true).as_deref(), Some("a"));
     // A session gone stands where its tab is, as a shell's does.
     let gone = Some(tab("gone"));
-    let after = next_session(&t, gone.as_ref(), Some(&at("/api")), true);
+    let after = next_session(&t, &sessions, gone.as_ref(), Some(&at("/api")), true);
     assert_eq!(after.as_deref(), Some("o"));
 }
 
 #[test]
 fn with_nothing_shown_the_next_session_is_the_first_and_the_previous_the_last() {
     let t = tree();
-    assert_eq!(next_session(&t, None, None, true).as_deref(), Some("a"));
-    assert_eq!(next_session(&t, None, None, false).as_deref(), Some("c"));
+    let state = every();
+    let sessions = listed_in(&state);
+    assert_eq!(
+        next_session(&t, &sessions, None, None, true).as_deref(),
+        Some("a")
+    );
+    assert_eq!(
+        next_session(&t, &sessions, None, None, false).as_deref(),
+        Some("c")
+    );
     // So it is from a place no session runs in.
     let nowhere = Some(at("/nowhere"));
-    let draft = next_session(&t, None, nowhere.as_ref(), true);
+    let draft = next_session(&t, &sessions, None, nowhere.as_ref(), true);
     assert_eq!(draft.as_deref(), Some("a"));
-    assert_eq!(next_session(&Tree::default(), None, None, true), None);
+    assert_eq!(next_session(&Tree::default(), &[], None, None, true), None);
 }
 
 #[test]
 fn the_next_workspace_opens_its_first_session_and_wraps_around() {
     let t = tree();
+    let state = every();
+    let sessions = listed_in(&state);
     let shown = |id: &str| Some(tab(id));
     let none = HashMap::new();
-    let next = |id: &str, forward| next_workspace(&t, shown(id).as_ref(), None, &none, forward);
+    let next =
+        |id: &str, forward| next_workspace(&t, &sessions, shown(id).as_ref(), None, &none, forward);
     for (from, forward, to) in [
         ("a", true, "z"),
         ("o", true, "z"),
@@ -789,40 +879,52 @@ fn the_next_workspace_opens_its_first_session_and_wraps_around() {
 #[test]
 fn the_next_workspace_opens_the_session_last_shown_there() {
     let t = tree();
+    let state = every();
+    let sessions = listed_in(&state);
     let shown = Some(tab("c"));
     let last: HashMap<PathBuf, String> = [(PathBuf::from("/api"), "o".to_string())].into();
-    let next = next_workspace(&t, shown.as_ref(), None, &last, true);
+    let next = next_workspace(&t, &sessions, shown.as_ref(), None, &last, true);
     assert_eq!(next.as_deref(), Some("o"));
     // A session last shown that has gone gives way to the first.
     let last: HashMap<PathBuf, String> = [(PathBuf::from("/api"), "gone".to_string())].into();
-    let next = next_workspace(&t, shown.as_ref(), None, &last, true);
+    let next = next_workspace(&t, &sessions, shown.as_ref(), None, &last, true);
     assert_eq!(next.as_deref(), Some("a"));
 }
 
 #[test]
 fn a_tab_without_a_session_goes_from_the_workspace_of_its_worktree() {
     let t = tree();
+    let state = every();
+    let sessions = listed_in(&state);
     let shell = Some(Tab::Terminal(here(), 1));
     let none = HashMap::new();
-    let next =
-        |path: &str, forward| next_workspace(&t, shell.as_ref(), Some(&at(path)), &none, forward);
+    let next = |path: &str, forward| {
+        next_workspace(
+            &t,
+            &sessions,
+            shell.as_ref(),
+            Some(&at(path)),
+            &none,
+            forward,
+        )
+    };
     assert_eq!(next(OAUTH, true).as_deref(), Some("z"));
     assert_eq!(next("/web", true).as_deref(), Some("a"));
     assert_eq!(next("/web", false).as_deref(), Some("z"));
     // With nothing shown, the first workspace is next and the last before.
     assert_eq!(
-        next_workspace(&t, None, None, &none, true).as_deref(),
+        next_workspace(&t, &sessions, None, None, &none, true).as_deref(),
         Some("a")
     );
     assert_eq!(
-        next_workspace(&t, None, None, &none, false).as_deref(),
+        next_workspace(&t, &sessions, None, None, &none, false).as_deref(),
         Some("c")
     );
     let nowhere = Some(at("/nowhere"));
-    let draft = next_workspace(&t, None, nowhere.as_ref(), &none, true);
+    let draft = next_workspace(&t, &sessions, None, nowhere.as_ref(), &none, true);
     assert_eq!(draft.as_deref(), Some("a"));
     assert_eq!(
-        next_workspace(&Tree::default(), None, None, &none, true),
+        next_workspace(&Tree::default(), &[], None, None, &none, true),
         None
     );
 }
@@ -831,25 +933,38 @@ fn a_tab_without_a_session_goes_from_the_workspace_of_its_worktree() {
 fn a_workspace_with_no_session_is_passed_over() {
     // `notes` holds only a shell.
     let t = shelled();
+    let state = every();
+    let sessions = listed_in(&state);
     let none = HashMap::new();
     let shell = Some(Tab::Terminal(here(), 5));
-    let next = |forward| next_workspace(&t, shell.as_ref(), Some(&at("/notes")), &none, forward);
+    let next = |forward| {
+        next_workspace(
+            &t,
+            &sessions,
+            shell.as_ref(),
+            Some(&at("/notes")),
+            &none,
+            forward,
+        )
+    };
     assert_eq!(next(true).as_deref(), Some("z"));
     assert_eq!(next(false).as_deref(), Some("a"));
     let shown = Some(tab("a"));
-    let after = next_workspace(&t, shown.as_ref(), None, &none, true);
+    let after = next_workspace(&t, &sessions, shown.as_ref(), None, &none, true);
     assert_eq!(after.as_deref(), Some("z"));
 }
 
 #[test]
 fn with_one_workspace_the_next_is_the_session_last_shown_in_it() {
     let t = tree();
+    let state = every();
+    let sessions = listed_in(&state);
     let only = Tree {
         workspaces: vec![t.workspaces[0].clone()],
     };
     let shown = Some(tab("b"));
     let last: HashMap<PathBuf, String> = [(PathBuf::from("/api"), "b".to_string())].into();
-    let next = next_workspace(&only, shown.as_ref(), None, &last, true);
+    let next = next_workspace(&only, &sessions, shown.as_ref(), None, &last, true);
     assert_eq!(next.as_deref(), Some("b"));
 }
 
@@ -879,7 +994,7 @@ fn a_workspace_without_a_main_checkout_works_in_its_first_worktree() {
     // named by its git directory, which no session should start in.
     let t = testing::tree()
         .checkout("/src/w1", "/src/api.git", "a")
-        .session(testing::session("a").cwd("/src/w1"))
+        .terminal(testing::shell(1, "/src/w1"))
         .build();
     assert_eq!(place_of(&t, &ws("/src/api.git")), Some(at("/src/w1")));
 }
@@ -893,15 +1008,13 @@ fn sh(id: u128, name: &str, dir: &str) -> TerminalSession {
     }
 }
 
-/// `tree()` with terminals: one beside `api`'s sessions, two in a worktree
+/// [`tree`] with terminals: one beside `api`'s sessions, two in a worktree
 /// where no session runs, one in `tmp`, a workspace without a worktree
 /// row, and one in `notes`, outside git, where nothing else runs.
 fn shelled() -> Tree {
-    repositories()
+    places()
         .checkout(DEV, "/api", "dev")
-        .found("/tmp", None)
         .found("/notes", None)
-        .sessions(tree().sessions().map(|(_, s)| s.clone()))
         .terminal(sh(1, "shell", "/api"))
         .terminal(sh(2, "shell", DEV))
         .terminal(sh(3, "shell-2", DEV))
@@ -963,13 +1076,13 @@ fn folding_a_worktree_or_a_workspace_hides_its_shells() {
 #[test]
 fn a_filter_keeps_the_shells_whose_names_match_as_it_keeps_sessions() {
     let t = shelled();
-    let list = rows(&narrowed(&t, "log"), &Folds::default());
+    let list = rows(&narrowed_by(&t, "log"), &Folds::default());
     assert_eq!(
         list,
         [vec![ws("/notes")], group("/notes", &[], &[shell(5)])].concat()
     );
     // A worktree named by the filter keeps every shell in it.
-    let dev = rows(&narrowed(&t, "dev"), &Folds::default());
+    let dev = rows(&narrowed_by(&t, "dev"), &Folds::default());
     assert_eq!(
         dev,
         [
@@ -979,7 +1092,7 @@ fn a_filter_keeps_the_shells_whose_names_match_as_it_keeps_sessions() {
         ]
         .concat()
     );
-    let named = rows(&narrowed(&t, "shell-2"), &Folds::default());
+    let named = rows(&narrowed_by(&t, "shell-2"), &Folds::default());
     assert_eq!(
         named,
         [
@@ -1139,7 +1252,11 @@ fn a_flat_workspace_holds_its_headings_one_level_higher_than_a_worktree_does() {
 
 #[test]
 fn an_opened_session_sits_as_deep_as_any_session_where_it_runs() {
-    let t = opening_tree(true);
+    let t = repositories()
+        .kept("/api")
+        .kept("/web")
+        .listed(testing::worktree(OAUTH, "/api", "oauth"))
+        .build();
     assert_eq!(depth(&t, &session("a")), 3);
     assert_eq!(depth(&t, &session("o")), 3);
     assert_eq!(depth(&t, &session("w")), 2);
@@ -1161,8 +1278,10 @@ fn a_closed_row_gives_way_to_the_one_above_it() {
 #[test]
 fn shells_are_passed_over_going_from_session_to_session() {
     let t = shelled();
+    let state = every();
+    let sessions = listed_in(&state);
     let shown = Some(tab("b"));
-    let next = next_session(&t, shown.as_ref(), None, true);
+    let next = next_session(&t, &sessions, shown.as_ref(), None, true);
     assert_eq!(next.as_deref(), Some("o"));
 }
 
@@ -1181,9 +1300,10 @@ fn a_session_s_row_opens_the_session_in_its_worktree() {
         opens(&session("o"), &t, true),
         Opens::Shows(tab("o"), Some(at(OAUTH)))
     );
+    // An inbox row knows no worktree: the tab shown places itself.
     assert_eq!(
         opens(&Item::Waiting(here(), "b".into()), &t, true),
-        Opens::Shows(tab("b"), Some(at("/api")))
+        Opens::Shows(tab("b"), None)
     );
 }
 
@@ -1283,10 +1403,16 @@ fn an_unfolded_row_or_one_that_does_not_fold_opens_as_it_always_does() {
 }
 
 #[test]
-fn a_session_has_no_rows_to_fold() {
-    assert!(!holds(&session("a")));
-    assert!(!holds(&Item::Waiting(here(), "a".into())));
-    assert!(holds(&worktree(OAUTH)));
+fn a_session_has_rows_to_fold_only_while_it_started_others() {
+    let mut folds = Folds::default();
+    assert!(!holds(&session("a"), &folds));
+    assert!(!holds(&Item::Waiting(here(), "a".into()), &folds));
+    assert!(holds(&worktree(OAUTH), &folds));
+    folds.nest(&here(), ["a".to_string()]);
+    assert!(holds(&session("a"), &folds));
+    assert!(holds(&gathered_session("a"), &folds));
+    assert!(!holds(&session("b"), &folds));
+    assert!(!holds(&Item::Waiting(here(), "a".into()), &folds));
 }
 
 #[test]
@@ -1324,8 +1450,10 @@ fn a_file_is_edited_while_a_neovim_started_on_it_runs_and_not_for_one_started_el
 }
 
 #[test]
-fn a_file_or_worktree_row_copies_its_path_and_a_terminal_s_its_name() {
+fn a_file_or_worktree_row_copies_its_path_and_a_terminal_s_or_a_session_s_its_name() {
     let shells = [sh(3, "build", "/api")];
+    let state = driving(vec![driven("o").dir(OAUTH).name("add tokens")]);
+    let copied = |item: &Item, shells: &[TerminalSession]| copied(item, shells, &state.driven);
     assert_eq!(
         copied(&file("/api", "/api/a.rs", false), &shells),
         Some(Copied::Path("/api/a.rs".into()))
@@ -1338,6 +1466,15 @@ fn a_file_or_worktree_row_copies_its_path_and_a_terminal_s_its_name() {
         copied(&Item::Terminal(here(), 3), &shells),
         Some(Copied::Name("build".into()))
     );
+    assert_eq!(
+        copied(&session("o"), &shells),
+        Some(Copied::Name("add tokens".into()))
+    );
+    assert_eq!(
+        copied(&Item::Waiting(here(), "o".into()), &shells),
+        Some(Copied::Name("add tokens".into()))
+    );
+    assert_eq!(copied(&session("gone"), &shells), None);
     assert_eq!(copied(&sessions_of("/api"), &shells), None);
 }
 
@@ -1345,9 +1482,9 @@ fn a_file_or_worktree_row_copies_its_path_and_a_terminal_s_its_name() {
 fn a_filter_matches_a_name_whose_letters_come_in_its_order_as_the_pickers_do() {
     let t = shelled();
     let logs = [vec![ws("/notes")], group("/notes", &[], &[shell(5)])].concat();
-    assert_eq!(rows(&narrowed(&t, "lgs"), &Folds::default()), logs);
+    assert_eq!(rows(&narrowed_by(&t, "lgs"), &Folds::default()), logs);
     // A lowercase filter ignores case; one with an uppercase letter keeps it.
-    assert_eq!(rows(&narrowed(&t, "LOGS"), &Folds::default()), []);
+    assert_eq!(rows(&narrowed_by(&t, "LOGS"), &Folds::default()), []);
 }
 
 #[test]

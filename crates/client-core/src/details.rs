@@ -6,9 +6,8 @@ use std::sync::Arc;
 
 use adroit_model::links::{Kind as LinkKind, Link, Peer, Touch};
 use adroit_model::subagents::{Agent, Standing};
-use adroit_model::time::ago;
 use adroit_model::usage::{Limit, Severity, Window};
-use adroit_model::{Requester, Session, State};
+use adroit_model::{Requester, State};
 
 use adroit_model::repository::{Change, Commit, DiffLine, Rev, Spot};
 use adroit_protocol::RepositoryRead;
@@ -72,7 +71,7 @@ pub fn state_tone(state: &State) -> &'static str {
 /// What the overview's head says of how the session `s` stands now, at
 /// `now_ms` since the Unix epoch.
 pub fn overview_facts(
-    s: &Session,
+    s: &Known,
     stats: &adroit_model::ConversationStats,
     last_input_ms: Option<u64>,
     now_ms: u64,
@@ -87,22 +86,12 @@ pub fn overview_facts(
         State::Failed => "failed".into(),
         other => other.word().into(),
     };
-    let tone = state_tone(&s.state);
-    // What a program says while it works or once it is done tends to be its
-    // session's name, which the details already lead with.
-    let note = match (&s.state, &s.status_message) {
-        (State::Waiting(_) | State::Failed, Some(said)) => Some(said.clone()),
-        _ => None,
-    };
     out.push(Fact {
         label: "State",
         value: state,
-        tone: Some(tone),
-        note,
+        tone: Some(state_tone(&s.state)),
+        note: None,
     });
-    if let Some(started) = s.started_ms {
-        out.push(Fact::plain("Started", ago(now_ms.saturating_sub(started))));
-    }
     if let Some(at) = last_input_ms.max(stats.last_user_ms) {
         out.push(Fact::plain(
             "Last input",
@@ -784,7 +773,7 @@ pub struct Related {
 /// The sessions `shown` worked with, among `sessions`: the one that opened
 /// it, those it opened, then those it messaged or heard from, newest
 /// first, as `peers` gives them.
-pub fn related(shown: &Session, sessions: &[&Session], peers: &[Peer]) -> Vec<Related> {
+pub fn related(shown: &Known, sessions: &[&Known], peers: &[Peer]) -> Vec<Related> {
     let mut out: Vec<Related> = Vec::new();
     let mut tie = |name: &str, id: Option<&str>, tie: Tie| {
         let at = out.iter().position(|r| match (&r.id, id) {
@@ -801,13 +790,13 @@ pub fn related(shown: &Session, sessions: &[&Session], peers: &[Peer]) -> Vec<Re
         }
     };
     let others = || sessions.iter().filter(|s| s.id != shown.id);
-    if let Some(parent) = shown.parent
-        && let Some(s) = others().find(|s| s.delegation == Some(parent))
+    if let Some(parent) = &shown.parent
+        && let Some(s) = others().find(|s| s.code.as_ref() == Some(parent))
     {
         tie(&s.name, Some(&s.id), Tie::OpenedBy);
     }
-    if let Some(own) = shown.delegation {
-        for s in others().filter(|s| s.parent == Some(own)) {
+    if let Some(own) = &shown.code {
+        for s in others().filter(|s| s.parent.as_ref() == Some(own)) {
             tie(&s.name, Some(&s.id), Tie::Opened);
         }
     }
@@ -1457,8 +1446,20 @@ mod tests {
 
     use adroit_model::repository::DiffKind;
 
-    use adroit_model::testing::{SessionBuilder, session};
-    use adroit_model::{Session, State, Wait};
+    use adroit_model::{State, Wait};
+
+    /// The session `id` its server lists as standing in `state`.
+    fn known(id: &str, state: State) -> Known {
+        Known {
+            id: id.into(),
+            name: format!("{id}-name"),
+            code: None,
+            parent: None,
+            dir: "/r".into(),
+            state,
+            conversation: None,
+        }
+    }
 
     use crate::testing::DrivenBuilder;
 
@@ -1629,7 +1630,7 @@ mod tests {
 
     #[test]
     fn the_last_input_is_the_latest_user_operation() {
-        let s = session("s").build();
+        let s = known("s", State::Idle);
         let input = |last: Option<u64>, stats: &adroit_model::ConversationStats, now| {
             overview_facts(&s, stats, last, now)
                 .into_iter()
@@ -1727,25 +1728,21 @@ mod tests {
 
     #[test]
     fn the_overview_leads_with_the_model_then_the_state_as_a_badge() {
-        let s = session("s")
-            .name("demo/fix-x")
-            .working()
-            .started_ms(1_000_000)
-            .build();
+        let s = known("s", State::Working);
         let now = 1_000_000 + 12 * 60_000 + 5_000;
         let got = overview_facts(&s, &stats(), Some(now - 12_000), now);
-        assert_eq!(labels(&got), ["Model", "State", "Started", "Last input"]);
+        assert_eq!(labels(&got), ["Model", "State", "Last input"]);
         assert_eq!(got[0].value, "model-name");
         assert_eq!(got[0].tone, None);
         assert_eq!(got[1].value, "working");
         assert_eq!(got[1].tone, Some("run"));
-        assert_eq!(got[2].value, "12 min ago");
+        assert_eq!(got[2].value, "12 s ago");
     }
 
     #[test]
     fn the_state_badge_is_coloured_by_how_the_session_stands() {
         let tone = |state: State| {
-            let s = session("s").state(state).build();
+            let s = known("s", state);
             let got = overview_facts(&s, &adroit_model::ConversationStats::default(), None, 0);
             (got[0].value.clone(), got[0].tone)
         };
@@ -1768,30 +1765,8 @@ mod tests {
     }
 
     #[test]
-    fn what_a_waiting_or_failed_program_says_follows_its_state_outside_the_badge() {
-        let state = |state: State| {
-            let s = session("s").state(state).says("Bash(rm -rf build)").build();
-            let fact =
-                overview_facts(&s, &adroit_model::ConversationStats::default(), None, 0).remove(0);
-            (fact.value, fact.note)
-        };
-        let said = Some("Bash(rm -rf build)".to_string());
-        assert_eq!(
-            state(State::Waiting(Wait::Permission)),
-            ("waiting · permission prompt".to_string(), said.clone())
-        );
-        assert_eq!(state(State::Failed), ("failed".to_string(), said));
-        assert_eq!(state(State::Working), ("working".to_string(), None));
-        assert_eq!(state(State::Done), ("done".to_string(), None));
-    }
-
-    #[test]
-    fn an_unknown_model_and_start_are_left_out() {
-        let s = session("s")
-            .name("demo/look")
-            .permissions(adroit_model::AgentPermissions::ReadOnly)
-            .state(State::Idle)
-            .build();
+    fn an_unknown_model_is_left_out() {
+        let s = known("s", State::Idle);
         let got = overview_facts(&s, &adroit_model::ConversationStats::default(), None, 0);
         assert_eq!(labels(&got), ["State"]);
     }
@@ -2296,26 +2271,16 @@ mod tests {
         assert_eq!(d.selected(&folded), Some(1));
     }
 
-    /// The record a label stands for, the same each time it is asked for.
-    fn record(label: &str) -> Option<adroit_model::SessionId> {
-        use std::hash::{Hash, Hasher};
-        if label.is_empty() {
-            return None;
+    /// A session `id` called `name` whose code is `own`, started by the one
+    /// whose code is `from`; an empty code is none.
+    fn live(id: &str, name: &str, own: &str, from: &str) -> Known {
+        let code = |c: &str| (!c.is_empty()).then(|| c.to_string());
+        Known {
+            name: name.into(),
+            code: code(own),
+            parent: code(from),
+            ..known(id, State::Idle)
         }
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        label.hash(&mut hasher);
-        let hash = hasher.finish() & 0xffff_ffff_ffff;
-        format!("00000000-0000-4000-8000-{hash:012x}").parse().ok()
-    }
-
-    /// A session `id` whose record is `own`, started by the one whose record is `from`.
-    fn live(id: &str, name: &str, own: &str, from: &str) -> Session {
-        let s = session(id).name(name);
-        let s = record(own).into_iter().fold(s, SessionBuilder::delegation);
-        record(from)
-            .into_iter()
-            .fold(s, SessionBuilder::parent)
-            .build()
     }
 
     fn peer(name: &str, sent: bool, received: bool) -> Peer {
@@ -2380,7 +2345,7 @@ mod tests {
     }
 
     #[test]
-    fn a_session_is_not_related_to_itself_and_one_adroit_keeps_no_record_of_to_none() {
+    fn a_session_is_not_related_to_itself_and_one_with_no_code_to_none() {
         let shown = live("2", "fix", "", "");
         let stray = live("3", "stray", "c-stray", "");
         let all = [&shown, &stray];

@@ -10,19 +10,19 @@ mod place;
 pub use place::*;
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use adroit_model::files::Entry;
 use adroit_model::github::{Listing, Repository};
-use adroit_model::{EnvironmentId, InboxItem, State, TerminalSession, Tree, inbox};
+use adroit_model::{EnvironmentId, State, TerminalSession, Tree};
 use adroit_protocol::{Request, Seq, TreeSight, TreeWork, WorkSnapshot};
 
 use crate::attention::Changes;
 use crate::chrome::status_line::{self, StatusLine};
 use crate::completion::{Completions, Viewed};
 use crate::content::{Showing, Tab};
-use crate::driven::DrivenView;
+use crate::driven::{Driven, DrivenView};
 use crate::effect::Effect;
 use crate::host::Hosts;
 use nav::{Folds, Heading, Item};
@@ -73,10 +73,14 @@ pub struct TreeView {
 struct Built {
     /// Each environment's tree narrowed to what the filter holds.
     narrowed: BTreeMap<EnvironmentId, Tree>,
-    /// The sessions waiting on the user, of every environment's whole tree.
-    waiting: Vec<(EnvironmentId, InboxItem)>,
+    /// The sessions waiting on the user, of every environment, each by its
+    /// id.
+    waiting: Vec<(EnvironmentId, String)>,
     /// The sessions waiting on the user that the filter keeps.
-    narrowed_waiting: Vec<(EnvironmentId, InboxItem)>,
+    narrowed_waiting: Vec<(EnvironmentId, String)>,
+    /// How many sessions that started a session's row are listed above it,
+    /// by the row; none for a row of no session.
+    nest: HashMap<Item, usize>,
     /// Every row, top to bottom, the sessions waiting on the user last.
     rows: Vec<Item>,
     /// The worktrees whose files the rows list, by their environment.
@@ -126,24 +130,29 @@ impl TreeView {
         &self.built.rows
     }
 
-    /// The sessions waiting on the user, of every environment's whole tree.
-    pub fn waiting(&self) -> &[(EnvironmentId, InboxItem)] {
+    /// The sessions waiting on the user, of every environment, each by its
+    /// id.
+    pub fn waiting(&self) -> &[(EnvironmentId, String)] {
         &self.built.waiting
     }
 
     /// The sessions waiting on the user that the filter keeps.
-    pub fn narrowed_waiting(&self) -> &[(EnvironmentId, InboxItem)] {
+    pub fn narrowed_waiting(&self) -> &[(EnvironmentId, String)] {
         &self.built.narrowed_waiting
     }
 
     /// How deep `item` sits among the rows: an environment's heading and the
     /// sessions waiting on the user at the top, an environment's rows a level
-    /// below its heading. The rows are of the narrowed trees, where a
-    /// workspace can be flat that is not in full.
+    /// below its heading, and a session a level below the one that started
+    /// it. The rows are of the narrowed trees, where a workspace can be flat
+    /// that is not in full.
     pub fn depth(&self, item: &Item) -> usize {
         match item {
             Item::Environment(_) | Item::Waiting(_, _) => 0,
-            _ => nav::depth(self.narrowed(item.environment()), item) + 1,
+            _ => {
+                let nested = self.built.nest.get(item.own()).copied().unwrap_or(0);
+                nav::depth(self.narrowed(item.environment()), item) + 1 + nested
+            }
         }
     }
 
@@ -278,7 +287,7 @@ pub(crate) fn press(view: &mut TreeView, key: Key) -> Vec<Effect> {
             let Some(row) = current.cloned() else {
                 return Vec::new();
             };
-            if view.folds.is_open(&row) && nav::holds(&row) {
+            if view.folds.is_open(&row) && nav::holds(&row, &view.folds) {
                 view.folds.set(&row, false);
                 return Vec::new();
             }
@@ -295,7 +304,7 @@ pub(crate) fn press(view: &mut TreeView, key: Key) -> Vec<Effect> {
             return Vec::new();
         }
         Key::Into => {
-            if let Some(row) = current.filter(|r| nav::holds(r)) {
+            if let Some(row) = current.filter(|r| nav::holds(r, &view.folds)) {
                 let row = row.clone();
                 view.folds.set(&row, true);
                 view.into = Some(row);
@@ -314,9 +323,17 @@ pub(crate) fn press(view: &mut TreeView, key: Key) -> Vec<Effect> {
 /// come from what its environment's host listed of it.
 pub(crate) fn build(view: &mut TreeView, hosts: &Hosts, driven: &DrivenView) {
     for (environment, host) in hosts.each() {
-        view.folds
-            .rest(environment, facts(host.work.as_ref()).tree());
+        let tree = facts(host.work.as_ref()).tree();
+        let all: Vec<&Driven> = driven.of(environment).collect();
+        let occupied = occupied(tree, &all);
+        view.folds.rest(environment, tree, &occupied);
+        let parents = all
+            .iter()
+            .filter(|d| nav::starts_any(d, &all))
+            .map(|d| d.summary.id.clone());
+        view.folds.nest(environment, parents);
     }
+
     let from = (
         hosts
             .each()
@@ -335,13 +352,30 @@ pub(crate) fn build(view: &mut TreeView, hosts: &Hosts, driven: &DrivenView) {
     view.built.waiting.clear();
     view.built.narrowed_waiting.clear();
     let asked = RefCell::new(BTreeSet::new());
+    let nest = RefCell::new(HashMap::new());
     let mut rows = Vec::new();
     for (environment, host) in hosts.each() {
         let facts = facts(host.work.as_ref());
-        let narrowed = nav::narrowed(facts.tree(), &view.filter);
-        let of = |tree: &Tree| inbox(tree).into_iter().map(|i| (environment.clone(), i));
-        view.built.waiting.extend(of(facts.tree()));
-        view.built.narrowed_waiting.extend(of(&narrowed));
+        let all: Vec<&Driven> = driven.of(environment).collect();
+        let kept = nav::kept_by(&all, |d| {
+            nav::shown_by(&view.filter, &d.title())
+                || place_named(facts.tree(), Path::new(&d.summary.dir), &view.filter)
+        });
+        let shown: Vec<&Driven> = all
+            .iter()
+            .copied()
+            .filter(|d| kept.contains(&d.summary.id))
+            .collect();
+        let narrowed = nav::narrowed(facts.tree(), &view.filter, &occupied(facts.tree(), &shown));
+        let waiting = |sessions: &[&Driven]| -> Vec<(EnvironmentId, String)> {
+            sessions
+                .iter()
+                .filter(|d| d.waits_for().is_some())
+                .map(|d| (environment.clone(), d.summary.id.clone()))
+                .collect()
+        };
+        view.built.waiting.extend(waiting(&all));
+        view.built.narrowed_waiting.extend(waiting(&shown));
         let heading = Item::Environment(environment.clone());
         let open = view.folds.is_open(&heading);
         rows.push(heading);
@@ -361,13 +395,38 @@ pub(crate) fn build(view: &mut TreeView, hosts: &Hosts, driven: &DrivenView) {
                 .worktrees()
                 .map(|w| w.worktree.path.clone())
                 .collect();
-            let in_worktree = |worktree: &Path| {
-                driven
-                    .in_worktree(environment, worktree, &worktrees)
-                    .filter(|d| nav::shown_by(&view.filter, &d.title()))
-                    .map(|d| d.summary.id.clone())
+            // The sessions of one place, each under the one that started it,
+            // their depths noted by their rows.
+            let listed = |sessions: &[&Driven], at: &dyn Fn(&Driven) -> PathBuf| -> Vec<Item> {
+                let row =
+                    |d: &Driven| Item::Driven(environment.clone(), at(d), d.summary.id.clone());
+                nav::nested(sessions, |d| !view.folds.is_open(&row(d)))
+                    .into_iter()
+                    .map(|(d, level)| {
+                        let row = row(d);
+                        nest.borrow_mut().insert(row.clone(), level);
+                        row
+                    })
                     .collect()
             };
+            let in_worktree = |worktree: &Path| {
+                let here: Vec<&Driven> = shown
+                    .iter()
+                    .copied()
+                    .filter(|d| {
+                        adroit_model::innermost(worktrees.iter(), Path::new(&d.summary.dir))
+                            .is_some_and(|w| w == worktree)
+                    })
+                    .collect();
+                listed(&here, &|_| worktree.to_path_buf())
+                    .into_iter()
+                    .filter_map(|row| match row {
+                        Item::Driven(_, _, id) => Some(id),
+                        _ => None,
+                    })
+                    .collect()
+            };
+
             rows.extend(nav::items(
                 environment,
                 &narrowed,
@@ -376,18 +435,14 @@ pub(crate) fn build(view: &mut TreeView, hosts: &Hosts, driven: &DrivenView) {
                 &facts.github,
                 &in_worktree as &dyn Fn(&Path) -> Vec<String>,
             ));
-            rows.extend(
-                driven
-                    .elsewhere(environment, &worktrees)
-                    .filter(|d| nav::shown_by(&view.filter, &d.title()))
-                    .map(|d| {
-                        Item::Driven(
-                            environment.clone(),
-                            PathBuf::from(&d.summary.dir),
-                            d.summary.id.clone(),
-                        )
-                    }),
-            );
+            let elsewhere: Vec<&Driven> = shown
+                .iter()
+                .copied()
+                .filter(|d| {
+                    adroit_model::innermost(worktrees.iter(), Path::new(&d.summary.dir)).is_none()
+                })
+                .collect();
+            rows.extend(listed(&elsewhere, &|d| PathBuf::from(&d.summary.dir)));
         }
         view.built.narrowed.insert(environment.clone(), narrowed);
     }
@@ -395,8 +450,9 @@ pub(crate) fn build(view: &mut TreeView, hosts: &Hosts, driven: &DrivenView) {
         view.built
             .narrowed_waiting
             .iter()
-            .map(|(environment, i)| Item::Waiting(environment.clone(), i.session.id.clone())),
+            .map(|(environment, id)| Item::Waiting(environment.clone(), id.clone())),
     );
+    view.built.nest = nest.into_inner();
     view.built.marked = rows
         .iter()
         .filter_map(|row| match row {
@@ -628,13 +684,18 @@ pub(crate) fn see_completions(
     shown: Option<&Tab>,
     focused: bool,
     work: Option<&WorkSnapshot>,
+    driven: &DrivenView,
 ) {
     let shown = match (shown, focused) {
         (Some(Tab::Driven(_, id)), true) => Some(Viewed::Session(id.as_str())),
         (Some(Tab::Terminal(_, id)), true) => Some(Viewed::Terminal(*id)),
         _ => None,
     };
-    let next = view.completions.updated(listed(work), shown);
+    let sessions = driven
+        .environments()
+        .flat_map(|e| driven.of(e))
+        .map(|d| (d.summary.id.clone(), d.state()));
+    let next = view.completions.updated(sessions, listed(work), shown);
     if next != view.completions {
         view.completions = next;
     }
@@ -692,8 +753,13 @@ pub fn github_title(work: Option<&WorkSnapshot>, tab: &Tab) -> Option<String> {
     }
 }
 
-/// Where the focused window is, while it shows something.
-pub fn crumbs(showing: &Showing, work: Option<&WorkSnapshot>) -> Option<Crumbs> {
+/// Where the focused window is, while it shows something, a session the
+/// server drives called as `driven` lists it.
+pub fn crumbs(
+    showing: &Showing,
+    work: Option<&WorkSnapshot>,
+    driven: &DrivenView,
+) -> Option<Crumbs> {
     let tab = showing.tab.as_ref()?;
     let place = showing.place.as_ref()?;
     let tree = listed(work);
@@ -701,7 +767,9 @@ pub fn crumbs(showing: &Showing, work: Option<&WorkSnapshot>) -> Option<Crumbs> 
         .workspace_of(&place.worktree)
         .map(|w| (w.name.clone(), w.scratch));
     let target = match tab {
-        Tab::Driven(_, id) => id.chars().take(8).collect(),
+        Tab::Driven(environment, id) => driven
+            .get(environment, id)
+            .map_or_else(|| id.clone(), Driven::title),
         Tab::Terminal(_, n) => terminals(work)
             .iter()
             .find(|s| s.id == *n)
@@ -723,12 +791,55 @@ pub fn crumbs(showing: &Showing, work: Option<&WorkSnapshot>) -> Option<Crumbs> 
     })
 }
 
-/// How many sessions work now.
-pub fn working(work: Option<&WorkSnapshot>) -> usize {
-    listed(work)
-        .sessions()
-        .filter(|(_, s)| s.state == State::Working)
+/// How many sessions the servers drive work now.
+pub fn working(driven: &DrivenView) -> usize {
+    driven
+        .environments()
+        .flat_map(|e| driven.of(e))
+        .filter(|d| d.state() == State::Working)
         .count()
+}
+
+/// Whether the filter `text` names the worktree `dir` is in, by its branch or
+/// its folder, or the workspace that worktree is of, as [`nav::narrowed`]
+/// keeps what is beneath such a one. A `text` that asks nothing names none.
+fn place_named(tree: &Tree, dir: &Path, text: &str) -> bool {
+    if text.trim().is_empty() {
+        return false;
+    }
+    let worktrees: Vec<PathBuf> = tree.worktrees().map(|w| w.worktree.path.clone()).collect();
+    let Some(worktree) = adroit_model::innermost(worktrees.iter(), dir) else {
+        return false;
+    };
+    let Some(ws) = tree.workspace_of(worktree) else {
+        return false;
+    };
+    let own = ws
+        .worktrees
+        .iter()
+        .find(|w| &w.worktree.path == worktree)
+        .is_some_and(|w| {
+            w.worktree
+                .branch
+                .as_deref()
+                .is_some_and(|b| nav::shown_by(text, b))
+                || w.worktree
+                    .path
+                    .file_name()
+                    .is_some_and(|f| nav::shown_by(text, &f.to_string_lossy()))
+        });
+    own || nav::shown_by(text, &ws.name)
+}
+
+/// The worktrees of `tree` where any of `sessions` works, the innermost its
+/// folder is in.
+fn occupied(tree: &Tree, sessions: &[&Driven]) -> HashSet<PathBuf> {
+    let worktrees: Vec<PathBuf> = tree.worktrees().map(|w| w.worktree.path.clone()).collect();
+    sessions
+        .iter()
+        .filter_map(|d| adroit_model::innermost(worktrees.iter(), Path::new(&d.summary.dir)))
+        .cloned()
+        .collect()
 }
 
 #[cfg(test)]

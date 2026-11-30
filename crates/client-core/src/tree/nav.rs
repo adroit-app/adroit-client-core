@@ -9,6 +9,7 @@ use adroit_model::{EnvironmentId, Tree};
 
 mod cycle;
 mod keep;
+mod nest;
 mod opens;
 mod query;
 mod rows;
@@ -17,6 +18,7 @@ mod tests;
 
 pub use cycle::*;
 pub use keep::*;
+pub use nest::*;
 pub use opens::*;
 pub use query::*;
 pub use rows::*;
@@ -124,6 +126,8 @@ impl Item {
                 dir: true,
                 ..
             } => format!("dir:{}:{}", worktree.display(), path.display()),
+            Item::Driven(_, _, id) => format!("driven:{id}"),
+            Item::Gathered(own) => return own.fold_key(),
             _ => return None,
         };
         Some(format!("{}@{key}", self.environment()))
@@ -154,9 +158,22 @@ pub struct Folds {
     chosen: HashMap<String, bool>,
     /// The workspaces where nothing runs, which start folded.
     resting: HashSet<(EnvironmentId, PathBuf)>,
+    /// The sessions the servers drive that started others, which fold them.
+    nesting: HashSet<(EnvironmentId, String)>,
 }
 
 impl Folds {
+    /// Whether `item` has rows under it to fold: a session the server drives
+    /// only while it started others.
+    pub fn holds(&self, item: &Item) -> bool {
+        match item.own() {
+            Item::Driven(environment, _, id) => {
+                self.nesting.contains(&(environment.clone(), id.clone()))
+            }
+            own => own.fold_key().is_some(),
+        }
+    }
+
     /// Whether `item` shows the rows under it. A row that does not fold has
     /// none to show.
     pub fn is_open(&self, item: &Item) -> bool {
@@ -184,9 +201,10 @@ impl Folds {
         }
     }
 
-    /// Notes which workspaces of `environment`'s `tree` hold no session and
-    /// no terminal, so that they start folded.
-    pub fn rest(&mut self, environment: &EnvironmentId, tree: &Tree) {
+    /// Notes which workspaces of `environment`'s `tree` hold no terminal and
+    /// none of the worktrees `occupied` names, those where a session the
+    /// server drives works, so that they start folded.
+    pub fn rest(&mut self, environment: &EnvironmentId, tree: &Tree, occupied: &HashSet<PathBuf>) {
         self.resting.retain(|(e, _)| e != environment);
         self.resting.extend(
             tree.workspaces
@@ -194,10 +212,18 @@ impl Folds {
                 .filter(|ws| {
                     ws.worktrees
                         .iter()
-                        .all(|w| w.sessions.is_empty() && w.terminals.is_empty())
+                        .all(|w| w.terminals.is_empty() && !occupied.contains(&w.worktree.path))
                 })
                 .map(|ws| (environment.clone(), ws.root.clone())),
         );
+    }
+
+    /// Notes which sessions of `environment` the server drives started
+    /// others, by their ids, so that they fold.
+    pub fn nest(&mut self, environment: &EnvironmentId, parents: impl IntoIterator<Item = String>) {
+        self.nesting.retain(|(e, _)| e != environment);
+        self.nesting
+            .extend(parents.into_iter().map(|id| (environment.clone(), id)));
     }
 
     pub fn toggle(&mut self, item: &Item) {

@@ -654,3 +654,84 @@ fn the_console_s_own_keys_run_its_actions() {
         [Effect::PerformKey(Action::SessionTui, shifted)]
     );
 }
+
+/// What `run` told the user, outside the window, of sessions that started
+/// waiting.
+fn told_waiting(run: &Scenario) -> Vec<(String, String)> {
+    run.effects()
+        .iter()
+        .filter_map(|e| match e {
+            Effect::NotifyWaiting(waiting) => Some(waiting.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// A window whose settings say `settings`, whose server first lists `d`
+/// idle and `w` waiting.
+fn waiting_window(settings: &str) -> Scenario {
+    Scenario::new()
+        .event(crate::config::testing::configured(settings))
+        .send(listed(vec![
+            summary("d", "/w"),
+            SessionSummary {
+                waiting: true,
+                ..summary("w", "/w")
+            },
+        ]))
+}
+
+#[test]
+fn a_session_that_starts_waiting_is_told_of_by_its_title_and_what_it_waits_for() {
+    let run = waiting_window("notify_waiting = true\n");
+    assert!(
+        told_waiting(&run).is_empty(),
+        "found waiting, not seen to start"
+    );
+    let run = run.send(changed(SessionSummary {
+        waiting: true,
+        ..summary("d", "/w")
+    }));
+    assert_eq!(
+        told_waiting(&run),
+        [("d-name".to_string(), "waiting for input".to_string())]
+    );
+    let again = run.send(changed(SessionSummary {
+        waiting: true,
+        ..summary("d", "/w")
+    }));
+    assert_eq!(told_waiting(&again).len(), 1, "told once");
+}
+
+#[test]
+fn a_session_asking_for_permission_is_told_of_as_waiting_on_a_permission_prompt() {
+    let run = waiting_window("notify_waiting = true\n").send(event("d", 1, asked()));
+    assert_eq!(
+        told_waiting(&run),
+        [("d-name".to_string(), "permission prompt".to_string())]
+    );
+}
+
+#[test]
+fn nothing_is_told_of_waiting_unless_the_settings_ask() {
+    let run = waiting_window("").send(changed(SessionSummary {
+        waiting: true,
+        ..summary("d", "/w")
+    }));
+    assert!(told_waiting(&run).is_empty());
+}
+
+#[test]
+fn a_session_is_named_by_its_code_and_knows_the_code_of_the_one_that_started_it() {
+    let run = Scenario::new().send(listed(vec![SessionSummary {
+        code: Some("k7f3".into()),
+        parent: Some("a2b3".into()),
+        ..summary("d", "/w")
+    }]));
+    let d = run.state().driven.get(&here(), "d").unwrap();
+    assert_eq!(d.code().map(|c| c.to_string()).as_deref(), Some("k7f3"));
+    assert_eq!(d.parent().map(|c| c.to_string()).as_deref(), Some("a2b3"));
+    let bare = run.send(listed(vec![summary("d", "/w")]));
+    assert_eq!(bare.state().driven.get(&here(), "d").unwrap().code(), None);
+}

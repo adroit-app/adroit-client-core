@@ -248,7 +248,8 @@ pub(crate) fn offer(state: &mut ViewState) -> Vec<Effect> {
         state.prompt.offered = None;
         return Vec::new();
     }
-    let work = state.hosts.work(&crate::content::shown_environment(state));
+    let environment = crate::content::shown_environment(state);
+    let work = state.hosts.work(&environment);
     let place = state.content.place.as_ref();
     let files = match (work, place) {
         (Some(work), Some(p)) => work
@@ -258,7 +259,8 @@ pub(crate) fn offer(state: &mut ViewState) -> Vec<Effect> {
             .unwrap_or_default(),
         _ => &[],
     };
-    let offers = candidates(tree::listed(work), place, files);
+    let sessions: Vec<&crate::driven::Driven> = state.driven.of(&environment).collect();
+    let offers = candidates(tree::listed(work), &sessions, place, files);
     let root = place.map(|p| p.worktree.clone());
     let (was_offers, was_root) = match state.prompt.offered.take() {
         Some((offers, root)) => (Some(offers), Some(root)),

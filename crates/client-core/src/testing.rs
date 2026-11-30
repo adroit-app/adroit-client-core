@@ -125,6 +125,24 @@ impl DrivenBuilder {
         self
     }
 
+    /// Started by the session with the code `code`.
+    pub fn parent(mut self, code: impl Into<String>) -> Self {
+        self.0.parent = Some(code.into());
+        self
+    }
+
+    /// A turn of it is in flight.
+    pub fn working(mut self) -> Self {
+        self.0.working = true;
+        self
+    }
+
+    /// An ask of it waits on the user.
+    pub fn waiting(mut self) -> Self {
+        self.0.waiting = true;
+        self
+    }
+
     /// Its driver ended.
     pub fn ended(mut self) -> Self {
         self.0.running = false;

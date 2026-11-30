@@ -1368,3 +1368,59 @@ fn a_driven_session_shown_places_the_middle_at_the_worktree_its_folder_is_in_or_
     let run = run.send(show(session_tab("b")));
     assert_eq!(run.state().content.place, place("/elsewhere"));
 }
+
+#[test]
+fn a_kept_session_s_tab_comes_back_once_its_server_lists_it_and_only_then() {
+    let tab = session_tab("a");
+    let listed_work = Scenario::new()
+        .send(opened(Some(tab.clone())))
+        .event(snapshot().listed(listed().terminal(shell(7, "/r/a"))));
+    assert_eq!(
+        active(&listed_work),
+        None,
+        "its server has listed nothing yet"
+    );
+    let back = listed_work.send(drives([driven("a")]));
+    assert_eq!(active(&back), Some(tab));
+    assert_eq!(back.state().content.place, place("/r/a"));
+    let forgotten = Scenario::new()
+        .send(opened(Some(session_tab("a"))))
+        .event(snapshot().listed(listed().terminal(shell(7, "/r/a"))))
+        .send(drives([driven("b")]));
+    assert_eq!(active(&forgotten), None, "a session no longer listed");
+}
+
+#[test]
+fn a_kept_session_s_tab_waiting_for_its_server_is_kept_for_the_next_run_as_it_was() {
+    let tab = session_tab("a");
+    let mut windows = Content::default();
+    windows.open(tab);
+    let run = Scenario::new()
+        .send(opened_with(&windows))
+        .event(snapshot().listed(listed().terminal(shell(7, "/r/a"))));
+    assert!(
+        !run.effects()
+            .iter()
+            .any(|e| matches!(e, Effect::KeepContent(kept) if *kept != windows.kept(kept_name))),
+        "{:?}",
+        run.effects()
+    );
+}
+
+#[test]
+fn going_into_a_worktree_s_row_where_a_session_works_opens_that_session() {
+    let run = with_a_worktree().send(drives([driven("a").dir("/r/sub")]));
+    let row = first_worktree(&run);
+    let run = run
+        .send(Msg::TreeFold {
+            row: row.clone(),
+            open: true,
+        })
+        .send(Msg::OpenRow {
+            item: row,
+            how: Some(Opening::Existing),
+            take_keys: true,
+        });
+    assert_eq!(active(&run), Some(session_tab("a")));
+    assert_eq!(run.state().content.focus, Area::Console);
+}

@@ -6,11 +6,13 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use adroit_model::profile::ProfileId;
-use adroit_model::{Agent, AgentPermissions, EnvironmentId, Key, MessageId, SessionId};
+use adroit_model::{
+    Agent, AgentPermissions, EnvironmentId, Key, MessageId, SessionCode, SessionId,
+};
 use adroit_protocol::{
     Delivery, Reply, SessionReply, SessionRequest, SessionSummary, SessionsReply,
 };
@@ -25,9 +27,13 @@ use crate::state::ViewState;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DrivenView {
     each: BTreeMap<EnvironmentId, BTreeMap<String, Driven>>,
-    /// Counts the changes to what is listed, which the tree is built anew
-    /// for.
+    /// Counts the changes to what is listed, or to how a session listed
+    /// stands, which the tree is built anew for.
     pub listed: u64,
+    /// The sessions told of as waiting, by their environment, and the
+    /// environments whose sessions were first looked at: those listed then
+    /// were not seen to start waiting.
+    told_waiting: BTreeMap<EnvironmentId, BTreeSet<String>>,
 }
 
 /// One session a server drives.
@@ -121,6 +127,25 @@ impl Driven {
         }
     }
 
+    /// The code other sessions and the user's commands name it by.
+    pub fn code(&self) -> Option<SessionCode> {
+        self.summary.code.as_deref()?.parse().ok()
+    }
+
+    /// The code of the session that started it, none for one the user
+    /// started.
+    pub fn parent(&self) -> Option<SessionCode> {
+        self.summary.parent.as_deref()?.parse().ok()
+    }
+
+    /// What it waits on the user for, as the window says it, while it waits.
+    pub fn waits_for(&self) -> Option<String> {
+        match self.state() {
+            adroit_model::State::Waiting(wait) => Some(wait.to_string()),
+            _ => None,
+        }
+    }
+
     /// What the session is called: its name, or else its agent.
     pub fn title(&self) -> String {
         self.summary
@@ -173,8 +198,14 @@ impl DrivenView {
         })
     }
 
+    /// Every environment whose server listed the sessions it drives.
+    pub fn environments(&self) -> impl Iterator<Item = &EnvironmentId> {
+        self.each.keys()
+    }
+
     /// `environment` is no longer shown.
     pub(crate) fn forget(&mut self, environment: &EnvironmentId) {
+        self.told_waiting.remove(environment);
         if self.each.remove(environment).is_some() {
             self.listed += 1;
         }
@@ -255,7 +286,11 @@ pub(crate) fn replied(
     };
     match reply {
         SessionReply::Event(event) => {
+            let was = driven.state();
             driven.conversation.apply(&event);
+            if driven.state() != was {
+                state.driven.listed += 1;
+            }
             Vec::new()
         }
         SessionReply::CaughtUp { .. } => {
@@ -783,4 +818,39 @@ pub(crate) fn type_text(state: &mut ViewState, text: &str) -> bool {
         Line::Search(typed) | Line::Input { text: typed, .. } => typed.push_str(text),
     }
     true
+}
+
+/// The sessions that started waiting since they were last looked at, each by
+/// its title and what it waits for, told of outside the window when the
+/// settings ask for it. Those listed when the window first looked are not
+/// told of: the window found them waiting.
+pub(crate) fn tell_waiting(state: &mut ViewState, effects: &mut Vec<Effect>) {
+    let now: BTreeMap<EnvironmentId, BTreeSet<String>> = state
+        .driven
+        .each
+        .iter()
+        .map(|(environment, sessions)| {
+            let waiting = sessions
+                .values()
+                .filter(|d| d.waits_for().is_some())
+                .map(|d| d.summary.id.clone())
+                .collect();
+            (environment.clone(), waiting)
+        })
+        .collect();
+    let view = &mut state.driven;
+    let before = std::mem::replace(&mut view.told_waiting, now.clone());
+    let newly: Vec<(String, String)> = now
+        .iter()
+        .filter_map(|(environment, ids)| Some((environment, ids, before.get(environment)?)))
+        .flat_map(|(environment, ids, was)| {
+            ids.difference(was)
+                .filter_map(|id| view.get(environment, id))
+                .filter_map(|d| Some((d.title(), d.waits_for()?)))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    if !newly.is_empty() && state.config.settings.notify_waiting {
+        effects.push(Effect::NotifyWaiting(newly));
+    }
 }

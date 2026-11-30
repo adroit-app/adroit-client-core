@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use adroit_model::config::UsageSettings;
 use adroit_model::links::{Kind as LinkKind, Link, Links, Peer};
 use adroit_model::repository::{Rev, Spot};
-use adroit_model::{ConversationStats, EnvironmentId, Note, Process, Requester, Session, Tree};
+use adroit_model::{ConversationStats, EnvironmentId, Note, Process, Requester, Tree};
 use adroit_protocol::{
     Account, AgentFacts, DetailsWork, RepositorySight, Request, Seq, SessionRead, Sight,
     WorkSnapshot,
@@ -48,6 +48,54 @@ pub struct Shown {
     pub selected: Option<Item>,
     /// What the panel is made of.
     pub layout: DetailsLayout,
+    /// The sessions the server of the environment shown drives, which the
+    /// one shown is told of among.
+    pub sessions: Vec<Known>,
+}
+
+/// A session the server of the environment shown drives, as the panel tells
+/// of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Known {
+    pub id: String,
+    /// What it is called.
+    pub name: String,
+    /// The code other sessions name it by.
+    pub code: Option<String>,
+    /// The code of the session that started it.
+    pub parent: Option<String>,
+    /// The folder it works in.
+    pub dir: PathBuf,
+    /// How it stands, as the window marks it.
+    pub state: adroit_model::State,
+    /// The agent's conversation it goes on in, once its server says.
+    pub conversation: Option<String>,
+}
+
+impl Known {
+    pub fn of(driven: &crate::driven::Driven) -> Self {
+        let summary = &driven.summary;
+        Self {
+            id: summary.id.clone(),
+            name: driven.title(),
+            code: summary.code.clone(),
+            parent: summary.parent.clone(),
+            dir: PathBuf::from(&summary.dir),
+            state: driven.state(),
+            conversation: summary
+                .conversation
+                .clone()
+                .or_else(|| driven.conversation.conversation.clone()),
+        }
+    }
+}
+
+/// The panel knows `sessions` as the sessions the server of the environment
+/// shown drives.
+pub(crate) fn follow_sessions(details: &mut Details, sessions: Vec<Known>) {
+    if details.shown.sessions != sessions {
+        details.shown.sessions = sessions;
+    }
 }
 
 impl Shown {
@@ -820,10 +868,10 @@ fn session_read<'a>(details: &Details, work: Option<&'a WorkSnapshot>) -> Option
     work?.details.sessions.get(id)
 }
 
-/// The session shown, as the tree lists it.
-pub fn shown_session<'a>(details: &Details, work: Option<&'a WorkSnapshot>) -> Option<&'a Session> {
+/// The session shown, as its server lists it.
+pub fn shown_known(details: &Details) -> Option<&Known> {
     let id = details.shown.session.as_ref()?;
-    crate::tree::nav::find(work?.tree.tree(), id).map(|(_, s)| s)
+    details.shown.sessions.iter().find(|s| &s.id == id)
 }
 
 /// The rows `placed` lists of the session shown, as it is placed: none for a
@@ -890,16 +938,12 @@ fn rows_of(
     if details.shown.session.is_none() {
         return Vec::new();
     }
-    // A session the server drives is listed apart from the tree, so what
-    // the tree tells of the sessions around one is told of none of them.
-    let shown = shown_session(details, work);
+    let shown = shown_known(details);
     let read = session_read(details, work);
     let empty = Links::default();
     let links = read.and_then(|r| r.links.as_ref()).unwrap_or(&empty);
     let ties = || {
-        let sessions: Vec<&Session> = work
-            .map(|w| w.tree.tree().sessions().map(|(_, s)| s).collect())
-            .unwrap_or_default();
+        let sessions: Vec<&Known> = details.shown.sessions.iter().collect();
         shown
             .map(|shown| related(shown, &sessions, &links.peers))
             .unwrap_or_default()
@@ -925,9 +969,17 @@ fn rows_of(
             let tree = work.map(|w| w.tree.tree());
             let others = tree
                 .zip(shown)
-                .map(|(t, shown)| in_scope(shown, t, &links.peers, placed.scope()))
+                .map(|(t, shown)| {
+                    in_scope(
+                        shown,
+                        &details.shown.sessions,
+                        t,
+                        &links.peers,
+                        placed.scope(),
+                    )
+                })
                 .unwrap_or_default();
-            let row = |s: &Session| {
+            let row = |s: &Known| {
                 let read = work.and_then(|w| w.details.sessions.get(&s.id));
                 let timeline = timeline_of(read);
                 let newest = timeline.trees().pop()?;
@@ -1177,14 +1229,15 @@ pub fn list(details: &Details, work: Option<&WorkSnapshot>) -> Option<Listing> {
 /// the conversation it goes on in.
 pub fn stats(details: &Details, work: Option<&WorkSnapshot>) -> Option<ConversationStats> {
     let conversation = session_read(details, work)?.conversation.as_ref()?;
-    goes_on_in(details, work, &conversation.id).then(|| conversation.stats.clone())
+    goes_on_in(details, &conversation.id).then(|| conversation.stats.clone())
 }
 
 /// Whether `conversation` is the one the session shown goes on in: the one
-/// the tree says, or, for a session the server drives, whichever the host
-/// read for it.
-fn goes_on_in(details: &Details, work: Option<&WorkSnapshot>, conversation: &str) -> bool {
-    shown_session(details, work).is_none_or(|s| s.session_id == conversation)
+/// its server says, or whichever the host read for it while it says none.
+fn goes_on_in(details: &Details, conversation: &str) -> bool {
+    shown_known(details)
+        .and_then(|s| s.conversation.as_deref())
+        .is_none_or(|c| c == conversation)
 }
 
 /// The gauges of the agent's usage: how full the shown conversation's
@@ -1203,7 +1256,7 @@ pub fn usage(details: &Details, work: Option<&WorkSnapshot>, now_ms: u64) -> Vec
         let asked = session_read(details, work)?
             .context
             .as_ref()
-            .filter(|c| goes_on_in(details, work, &c.conversation))
+            .filter(|c| goes_on_in(details, &c.conversation))
             .map(|c| c.context);
         context_gauge(&ConversationStats {
             context: stats.context.or(asked),
@@ -1282,11 +1335,17 @@ fn task_read<'a>(details: &Details, work: Option<&'a WorkSnapshot>) -> Option<&'
     }
 }
 
-/// The sessions of `tree` besides `shown` that `scope` takes in: those tied
-/// to it, by the tree and by the `peers` it messaged, those of its
-/// workspace, or every one.
-fn in_scope<'a>(shown: &Session, tree: &'a Tree, peers: &[Peer], scope: Scope) -> Vec<&'a Session> {
-    let all: Vec<&Session> = tree.sessions().map(|(_, s)| s).collect();
+/// The sessions of `sessions` besides `shown` that `scope` takes in: those
+/// tied to it, by who started whom and by the `peers` it messaged, those of
+/// its workspace in `tree`, or every one.
+fn in_scope<'a>(
+    shown: &Known,
+    sessions: &'a [Known],
+    tree: &Tree,
+    peers: &[Peer],
+    scope: Scope,
+) -> Vec<&'a Known> {
+    let all: Vec<&Known> = sessions.iter().collect();
     let others = all.iter().copied().filter(|s| s.id != shown.id);
     match scope {
         Scope::Related => {
@@ -1296,9 +1355,9 @@ fn in_scope<'a>(shown: &Session, tree: &'a Tree, peers: &[Peer], scope: Scope) -
                 .collect();
             others.filter(|s| tied.contains(&s.id)).collect()
         }
-        Scope::Workspace => match tree.find(&shown.id) {
-            Some((workspace, ..)) => others
-                .filter(|s| workspace.sessions().any(|w| w.id == s.id))
+        Scope::Workspace => match workspace_root(tree, &shown.dir) {
+            Some(root) => others
+                .filter(|s| workspace_root(tree, &s.dir).as_ref() == Some(&root))
                 .collect(),
             None => Vec::new(),
         },
@@ -1306,10 +1365,17 @@ fn in_scope<'a>(shown: &Session, tree: &'a Tree, peers: &[Peer], scope: Scope) -
     }
 }
 
+/// The root of the workspace of `tree` the folder `dir` is in, by the
+/// innermost worktree holding it.
+fn workspace_root(tree: &Tree, dir: &std::path::Path) -> Option<PathBuf> {
+    let worktree = adroit_model::innermost(tree.worktrees().map(|w| &w.worktree.path), dir)?;
+    tree.workspace_of(worktree).map(|ws| ws.root.clone())
+}
+
 /// The sessions besides the one shown whose timelines the session timelines
 /// in sight list, for the host to read.
 pub fn timelines_wanted(details: &Details, work: Option<&WorkSnapshot>) -> BTreeSet<String> {
-    let Some(shown) = shown_session(details, work)
+    let Some(shown) = shown_known(details)
         .filter(|_| details.shown.open && details.shown.subject() == Subject::Session)
     else {
         return BTreeSet::new();
@@ -1324,7 +1390,7 @@ pub fn timelines_wanted(details: &Details, work: Option<&WorkSnapshot>) -> BTree
     in_sight(details)
         .iter()
         .filter(|(p, _)| p.component == Component::Timelines)
-        .flat_map(|(p, _)| in_scope(shown, tree, peers, p.scope()))
+        .flat_map(|(p, _)| in_scope(shown, &details.shown.sessions, tree, peers, p.scope()))
         .map(|s| s.id.clone())
         .collect()
 }
@@ -1542,8 +1608,19 @@ pub(crate) mod tests {
         [[panel.session.tabs]]\ntitle = \"Resources\"\ncomponents = [\"artifacts\", \"images\", \"links\", \"files\"]\n\
         [[panel.session.tabs]]\ntitle = \"Timeline\"\ncomponents = [\"timeline\"]\n";
 
+    /// The sessions every one of these tests may show, each called by its
+    /// id and going on in its own conversation, in `/w`.
+    const SHOWN: [&str; 6] = ["a", "b", "s1", "s2", "session-one", "session-two"];
+
     fn scenario() -> Scenario {
-        Scenario::new().event(crate::config::testing::configured(CLASSIC))
+        Scenario::new()
+            .event(crate::config::testing::configured(CLASSIC))
+            .send(crate::testing::drives(SHOWN.map(|id| {
+                crate::testing::driven(id)
+                    .name(id)
+                    .dir("/w")
+                    .conversation(format!("{id}-conversation"))
+            })))
     }
 
     use crate::testing::here;
@@ -1554,7 +1631,6 @@ pub(crate) mod tests {
     use adroit_model::links::{Peer, Touch};
     use adroit_model::repository::{DiffKind, DiffLine, Listing as Read, Rev};
     use adroit_model::subagents::{Agent as Subagent, Standing};
-    use adroit_model::testing::session;
     use adroit_model::usage::{Limit, Severity, Window};
     use adroit_protocol::{
         AgentsWork, ContextRead, ConversationRead, DetailsChange, RepositoryRead, Request,
@@ -1564,18 +1640,13 @@ pub(crate) mod tests {
     use crate::content::Axis;
     use crate::msg::Msg;
     use crate::scenario::Scenario;
-    use crate::testing::{ListedBuilder, SnapshotBuilder, listed, patch, snapshot};
+    use crate::testing::{ListedBuilder, SnapshotBuilder, listed, patch, shell, snapshot};
     use crate::tree::Place;
 
-    /// The sessions the host lists, every one these tests show, outside git
-    /// in `/w`.
+    /// The work the host lists: a shell outside git in `/w`, where the
+    /// sessions these tests show work.
     fn listing() -> ListedBuilder {
-        let ids = ["a", "b", "s1", "s2", "session-one", "session-two"];
-        listed().outside_git().sessions(ids.map(|id| {
-            session(id)
-                .cwd("/w")
-                .session_id(format!("{id}-conversation"))
-        }))
+        listed().outside_git().terminal(shell(90, "/w"))
     }
 
     /// The focused window showing the session `id`, or nothing once it closes,
@@ -2414,17 +2485,18 @@ pub(crate) mod tests {
     /// and `d` in `/x`, each with a tree begun later than the one before,
     /// save `e`, in `/w`, whose agent recorded none.
     fn crew(placed: &str) -> Scenario {
-        let (own, opener) = (
-            adroit_model::SessionId::new(),
-            adroit_model::SessionId::new(),
-        );
+        let at = |id: &str, dir: &str| crate::testing::driven(id).name(id).dir(dir);
         let sessions = [
-            session("a").cwd("/w").delegation(opener),
-            session("b").cwd("/w").delegation(own).parent(opener),
-            session("c").cwd("/w"),
-            session("d").cwd("/x"),
-            session("e").cwd("/w"),
+            at("a", "/w").code("k7f3").build(),
+            adroit_protocol::SessionSummary {
+                parent: Some("k7f3".into()),
+                ..at("b", "/w").build()
+            },
+            at("c", "/w").build(),
+            at("d", "/x").build(),
+            at("e", "/w").build(),
         ];
+
         let details = DetailsWork {
             sessions: BTreeMap::from([
                 ("a".to_string(), begun("ta", 1)),
@@ -2441,9 +2513,15 @@ pub(crate) mod tests {
             )))
             .event(
                 snapshot()
-                    .listed(listed().outside_git().sessions(sessions))
+                    .listed(
+                        listed()
+                            .outside_git()
+                            .terminal(shell(1, "/w"))
+                            .terminal(shell(2, "/x")),
+                    )
                     .details(details),
             )
+            .send(crate::testing::drives(sessions))
             .send(shown(Some("a"), Some("/w")))
     }
 
@@ -3258,7 +3336,10 @@ pub(crate) mod tests {
         let mut repository = adroit_model::github::Repository::new("o/r");
         repository.pulls = Some(Ok(vec![pull(3, "other"), pull(7, "main")]));
         let run = scenario()
-            .event(snapshot().listed(listed().session(session("a").cwd("/r"))))
+            .event(snapshot().listed(listed().terminal(shell(1, "/r"))))
+            .send(crate::testing::drives([crate::testing::driven("a")
+                .name("a")
+                .dir("/r")]))
             .event(patch(2).change(adroit_protocol::TreeChange::GitHub {
                 repository: "/r".into(),
                 github: Some(Box::new(repository)),
@@ -3278,7 +3359,10 @@ pub(crate) mod tests {
         let reads = |panel: &str| {
             let run = scenario()
                 .event(crate::config::testing::configured(panel))
-                .event(snapshot().listed(listed().session(session("a").cwd("/r"))))
+                .event(snapshot().listed(listed().terminal(shell(1, "/r"))))
+                .send(crate::testing::drives([crate::testing::driven("a")
+                    .name("a")
+                    .dir("/r")]))
                 .send(shown(Some("a"), Some("/r")));
             watched(&run).last().map(|s| s.tree.github.clone())
         };
@@ -3341,9 +3425,12 @@ pub(crate) mod tests {
             ))
             .event(
                 snapshot()
-                    .listed(listed().session(session("a").cwd("/r")))
+                    .listed(listed().terminal(shell(1, "/r")))
                     .details(read("a", with_links(links))),
             )
+            .send(crate::testing::drives([crate::testing::driven("a")
+                .name("a")
+                .dir("/r")]))
             .event(patch(2).change(adroit_protocol::TreeChange::GitHub {
                 repository: "/r".into(),
                 github: Some(Box::new(repository)),
@@ -3418,9 +3505,12 @@ pub(crate) mod tests {
             ))
             .event(
                 snapshot()
-                    .listed(listed().session(session("a").cwd("/r")))
+                    .listed(listed().terminal(shell(1, "/r")))
                     .details(read("a", with_links(links))),
             )
+            .send(crate::testing::drives([crate::testing::driven("a")
+                .name("a")
+                .dir("/r")]))
             .event(patch(2).change(adroit_protocol::TreeChange::GitHub {
                 repository: "/r".into(),
                 github: Some(Box::new(repository)),

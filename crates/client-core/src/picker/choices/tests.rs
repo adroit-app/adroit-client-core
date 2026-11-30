@@ -1,5 +1,7 @@
-use adroit_model::testing::{self, session};
-use adroit_model::{State, Wait};
+use adroit_model::testing::{self, shell};
+
+use crate::state::ViewState;
+use crate::testing::{driven, drives};
 
 use super::*;
 use crate::completion::Viewed;
@@ -149,27 +151,44 @@ fn a_query_is_matched_against_the_path_as_drawn_with_home_as_a_tilde() {
 
 const OAUTH: &str = "/w/api/.claude/worktrees/oauth";
 
-/// `api` runs a session in its main checkout and one in a worktree; `tmp`
-/// is outside git.
+/// `api` holds its main checkout and a worktree, and `tmp` is outside git,
+/// each with a shell running there.
 fn tree() -> Tree {
     testing::tree()
-        .session(
-            session("a")
-                .name("fix login")
-                .cwd("/w/api")
-                .state(State::Working),
-        )
-        .session(
-            session("o")
-                .name("add tokens")
-                .cwd(OAUTH)
-                .state(State::Waiting(Wait::Input)),
-        )
-        .session(session("z").name("scratch").cwd("/tmp"))
+        .terminal(shell(1, "/w/api"))
+        .terminal(shell(2, OAUTH))
+        .terminal(shell(3, "/tmp"))
         .checkout("/w/api", "/w/api", "main")
         .checkout(OAUTH, "/w/api", "oauth")
         .found("/tmp", None)
         .build()
+}
+
+/// A window whose server drives a session in each place of [`tree`]: `a` at
+/// work in `api`'s main checkout, `o` waiting in its worktree, `z` idle in
+/// `tmp`.
+fn driving() -> ViewState {
+    let mut state = ViewState::default();
+    crate::update::step(
+        &mut state,
+        drives([
+            driven("a").name("fix login").dir("/w/api").working(),
+            driven("o").name("add tokens").dir(OAUTH).waiting(),
+            driven("z").name("scratch").dir("/tmp"),
+        ]),
+    );
+    state
+}
+
+/// Every session [`driving`] offers, each standing as it is.
+fn every() -> Vec<SessionOffer> {
+    sessions(
+        &EnvironmentId::default(),
+        &tree(),
+        &driving().driven,
+        &Completions::default(),
+        &Changes::default(),
+    )
 }
 
 fn offered(found: &[SessionOffer]) -> Vec<(&str, &str, &str)> {
@@ -182,12 +201,7 @@ fn offered(found: &[SessionOffer]) -> Vec<(&str, &str, &str)> {
 #[test]
 fn every_session_is_offered_in_the_sidebar_s_order_with_where_it_runs_and_how_it_stands() {
     assert_eq!(
-        offered(&sessions(
-            &EnvironmentId::default(),
-            &tree(),
-            &Completions::default(),
-            &Changes::default()
-        )),
+        offered(&every()),
         vec![
             ("a", "api › main", "working"),
             ("o", "api › oauth", "waiting"),
@@ -198,12 +212,7 @@ fn every_session_is_offered_in_the_sidebar_s_order_with_where_it_runs_and_how_it
 
 #[test]
 fn a_session_is_found_by_its_name_or_by_where_it_runs() {
-    let all = sessions(
-        &EnvironmentId::default(),
-        &tree(),
-        &Completions::default(),
-        &Changes::default(),
-    );
+    let all = every();
     let ids = |q: &str| -> Vec<String> {
         matching_sessions(&all, q, 10)
             .into_iter()
@@ -220,13 +229,22 @@ fn a_session_is_found_by_its_name_or_by_where_it_runs() {
 #[test]
 fn a_session_named_by_the_query_comes_before_one_that_only_runs_where_it_says() {
     let t = testing::tree()
-        .session(session("x").name("docs").cwd("/w/scratch"))
-        .session(session("s").name("scratch").cwd("/w/docs"))
+        .terminal(shell(1, "/w/scratch"))
+        .terminal(shell(2, "/w/docs"))
         .build();
+    let mut state = ViewState::default();
+    crate::update::step(
+        &mut state,
+        drives([
+            driven("x").name("docs").dir("/w/scratch"),
+            driven("s").name("scratch").dir("/w/docs"),
+        ]),
+    );
     let ids: Vec<String> = matching_sessions(
         &sessions(
             &EnvironmentId::default(),
             &t,
+            &state.driven,
             &Completions::default(),
             &Changes::default(),
         ),
@@ -259,12 +277,7 @@ fn chosen(found: &[Choice]) -> Vec<String> {
 
 #[test]
 fn the_sessions_come_before_the_directories_each_ranked_among_its_own() {
-    let all = sessions(
-        &EnvironmentId::default(),
-        &tree(),
-        &Completions::default(),
-        &Changes::default(),
-    );
+    let all = every();
     let ds = dirs(&["/w/x/api", "/w/api"]);
     let pick = |q: &str| chosen(&choices(&all, &ds, q, Path::new(HOME), 10));
     assert_eq!(pick(""), ["scratch", "o", "a", "z", "/w/x/api", "/w/api"]);
@@ -276,12 +289,7 @@ fn the_sessions_come_before_the_directories_each_ranked_among_its_own() {
 
 #[test]
 fn each_group_keeps_no_more_than_the_cap() {
-    let all = sessions(
-        &EnvironmentId::default(),
-        &tree(),
-        &Completions::default(),
-        &Changes::default(),
-    );
+    let all = every();
     let ds = dirs(&["/a", "/b", "/c"]);
     let found = choices(&all, &ds, "", Path::new(HOME), 2);
     assert_eq!(chosen(&found), ["scratch", "o", "a", "/a", "/b"]);
@@ -289,12 +297,7 @@ fn each_group_keeps_no_more_than_the_cap() {
 
 #[test]
 fn a_scratch_session_is_offered_above_everything_while_the_query_answers_to_it() {
-    let all = sessions(
-        &EnvironmentId::default(),
-        &tree(),
-        &Completions::default(),
-        &Changes::default(),
-    );
+    let all = every();
     let pick = |q: &str| chosen(&choices(&all, &[], q, Path::new(HOME), 10));
     assert_eq!(pick("")[0], "scratch");
     // The session named scratch answers too, after it.
@@ -305,12 +308,7 @@ fn a_scratch_session_is_offered_above_everything_while_the_query_answers_to_it()
 
 #[test]
 fn each_group_is_headed_once_above_its_first_row() {
-    let all = sessions(
-        &EnvironmentId::default(),
-        &tree(),
-        &Completions::default(),
-        &Changes::default(),
-    );
+    let all = every();
     let ds = dirs(&["/a", "/b"]);
     let headings = |found: &[Choice]| -> Vec<Option<&str>> {
         lines(found, Path::new(HOME))
@@ -332,12 +330,7 @@ fn each_group_is_headed_once_above_its_first_row() {
 #[test]
 fn a_row_draws_a_directory_by_its_short_path_a_session_by_its_name_and_place_and_the_scratch_row_by_what_it_starts()
  {
-    let all = sessions(
-        &EnvironmentId::default(),
-        &tree(),
-        &Completions::default(),
-        &Changes::default(),
-    );
+    let all = every();
     let found = [
         Choice::Scratch,
         Choice::Session(all[1].clone()),
@@ -459,6 +452,7 @@ fn offer(id: &str, state: &'static str, changed: u64) -> SessionOffer {
         id: id.into(),
         name: format!("{id} name"),
         place: "api".into(),
+        worktree: "/w/api".into(),
         state,
         changed,
     }
@@ -540,12 +534,7 @@ fn a_term_at_a_state_keeps_the_sessions_in_that_state() {
 
 #[test]
 fn a_query_naming_a_state_offers_only_sessions() {
-    let all = sessions(
-        &EnvironmentId::default(),
-        &tree(),
-        &Completions::default(),
-        &Changes::default(),
-    );
+    let all = every();
     let ds = dirs(&["/w/api"]);
     let pick = |q: &str| chosen(&choices(&all, &ds, q, Path::new(HOME), 10));
     assert_eq!(pick("@"), ["o", "a", "z"]);
@@ -577,12 +566,28 @@ fn the_terms_naming_states_are_taken_out_of_what_is_matched() {
 
 #[test]
 fn a_finished_session_the_user_has_seen_is_offered_as_idle() {
-    let t = testing::tree()
-        .session(session("d").cwd("/w/api").state(State::Done))
-        .session(session("u").cwd("/w/api").state(State::Done))
-        .build();
-    let seen = Completions::default().updated(&t, Some(Viewed::Session("d")));
-    let found = sessions(&EnvironmentId::default(), &t, &seen, &Changes::default());
+    let t = testing::tree().terminal(shell(1, "/w/api")).build();
+    let mut state = ViewState::default();
+    crate::update::step(
+        &mut state,
+        drives([
+            driven("d").dir("/w/api").ended(),
+            driven("u").dir("/w/api").ended(),
+        ]),
+    );
+    let done = [
+        ("d".to_string(), adroit_model::State::Done),
+        ("u".to_string(), adroit_model::State::Done),
+    ];
+    let seen = Completions::default().updated(done, &t, Some(Viewed::Session("d")));
+    let found = sessions(
+        &EnvironmentId::default(),
+        &t,
+        &state.driven,
+        &seen,
+        &Changes::default(),
+    );
+
     assert_eq!(
         found
             .iter()

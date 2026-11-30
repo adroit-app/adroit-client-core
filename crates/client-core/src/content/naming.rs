@@ -15,11 +15,13 @@ pub fn file_name(path: &Path) -> String {
     )
 }
 
-/// What `thing` is called in a tab and on its windows.
-pub fn thing_name(terminals: &[TerminalSession], thing: &Tab) -> String {
+/// What `thing` is called in a tab and on its windows, a session the server
+/// drives as `driven` lists it, or by its id while it lists none.
+pub fn thing_name(terminals: &[TerminalSession], driven: &DrivenView, thing: &Tab) -> String {
     match thing {
-        // Its name is the server's, which the window looks up apart.
-        Tab::Driven(_, id) => id.chars().take(8).collect(),
+        Tab::Driven(environment, id) => driven
+            .get(environment, id)
+            .map_or_else(|| id.clone(), crate::driven::Driven::title),
         Tab::Terminal(_, id) => terminals
             .iter()
             .find(|s| s.id == *id)
@@ -35,13 +37,7 @@ pub fn thing_name(terminals: &[TerminalSession], thing: &Tab) -> String {
 /// that has one.
 pub fn thing_code(driven: &DrivenView, thing: &Tab) -> Option<SessionCode> {
     match thing {
-        Tab::Driven(environment, id) => driven
-            .get(environment, id)?
-            .summary
-            .code
-            .as_deref()?
-            .parse()
-            .ok(),
+        Tab::Driven(environment, id) => driven.get(environment, id)?.code(),
         _ => None,
     }
 }
@@ -54,14 +50,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_thing_is_called_by_its_shell_s_or_file_s_name_and_a_session_by_the_start_of_its_id() {
+    fn a_thing_is_called_by_its_session_s_shell_s_or_file_s_name() {
+        let mut state = crate::state::ViewState::default();
+        crate::update::step(&mut state, drives([driven("a").name("fix")]));
         let shell = TerminalSession {
             name: "zsh".into(),
             ..testing::shell(7, "/r")
         };
         // (thing, its name)
         let cases = [
-            (Tab::Driven(here(), "0123456789".into()), "01234567"),
+            (Tab::Driven(here(), "a".into()), "fix"),
+            (Tab::Driven(here(), "gone".into()), "gone"),
             (Tab::Terminal(here(), 7), "zsh"),
             (Tab::Terminal(here(), 8), ""),
             (Tab::draft(here(), "/r"), "new session"),
@@ -69,7 +68,7 @@ mod tests {
         ];
         for (thing, want) in cases {
             assert_eq!(
-                thing_name(std::slice::from_ref(&shell), &thing),
+                thing_name(std::slice::from_ref(&shell), &state.driven, &thing),
                 want,
                 "{thing:?}"
             );

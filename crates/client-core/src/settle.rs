@@ -25,6 +25,7 @@ const RULES: &[Rule] = &[
     content_spot,
     prompt_shown,
     driven_follow,
+    driven_waiting,
     console_area,
     console_live,
     prompt_recalled,
@@ -191,18 +192,24 @@ fn tree_switched(state: &mut ViewState, _: &mut Vec<Effect>) {
 fn tree_completions(state: &mut ViewState, _: &mut Vec<Effect>) {
     let shown = state.content.active().cloned();
     let work = state.hosts.work(state.hosts.environment_of(shown.as_ref()));
-    tree::see_completions(&mut state.tree, shown.as_ref(), state.chrome.focused, work);
+    tree::see_completions(
+        &mut state.tree,
+        shown.as_ref(),
+        state.chrome.focused,
+        work,
+        &state.driven,
+    );
 }
 
-/// Every state each host lists is taken in, to tell which changed last.
+/// How every session the servers drive stands is taken in, to tell which
+/// changed last.
 fn tree_changes(state: &mut ViewState, _: &mut Vec<Effect>) {
-    for (environment, host) in state.hosts.each() {
-        if host.work.is_some() {
-            state
-                .tree
-                .changes
-                .see(environment, tree::listed(host.work.as_ref()));
-        }
+    let driven = &state.driven;
+    for environment in driven.environments() {
+        let sessions = driven
+            .of(environment)
+            .map(|d| (d.summary.id.clone(), d.state()));
+        state.tree.changes.see(environment, sessions);
     }
 }
 
@@ -229,9 +236,16 @@ fn overlay_clash(state: &mut ViewState, _: &mut Vec<Effect>) {
 }
 
 /// The details panel reads by the session and the worktree the focused
-/// window shows.
+/// window shows, among the sessions the server of its environment drives.
 fn details_shown(state: &mut ViewState, _: &mut Vec<Effect>) {
     details::follow(&mut state.details, &state.content.showing());
+    let environment = state.details.shown.environment.clone();
+    let sessions = state
+        .driven
+        .of(&environment)
+        .map(details::Known::of)
+        .collect();
+    details::follow_sessions(&mut state.details, sessions);
 }
 
 /// The details panel is open with its side panel and reads by the settings.
@@ -306,7 +320,7 @@ fn picker_offered(state: &mut ViewState, _: &mut Vec<Effect>) {
 
 /// The picker's cursor stays on its row while the rows move under it.
 fn picker_kept(state: &mut ViewState, _: &mut Vec<Effect>) {
-    picker::keep_cursor(&mut state.picker, &state.hosts, &state.tree);
+    picker::keep_cursor(&mut state.picker, &state.hosts, &state.tree, &state.driven);
 }
 
 /// A directory opened in the picker's tree before it was listed is moved
@@ -414,6 +428,12 @@ pub(crate) fn sight(state: &ViewState, environment: &EnvironmentId) -> Sight {
 /// Every session Adroit draws that a window shows has its events asked for.
 fn driven_follow(state: &mut ViewState, effects: &mut Vec<Effect>) {
     crate::driven::follow(state, effects);
+}
+
+/// A session the server drives that starts waiting is told of outside the
+/// window.
+fn driven_waiting(state: &mut ViewState, effects: &mut Vec<Effect>) {
+    crate::driven::tell_waiting(state, effects);
 }
 
 /// `state` with every rule applied once, and what the rules ask done.

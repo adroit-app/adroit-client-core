@@ -84,6 +84,7 @@ fn names(run: &Scenario) -> Vec<String> {
         &view.home,
         &run.state().hosts,
         &run.state().tree,
+        &run.state().driven,
     )
     .into_iter()
     .map(|l| l.name)
@@ -437,8 +438,11 @@ fn picking_in_two() -> Scenario {
             environment: here(),
             home: HOME.into(),
         })
-        .event(listing([session("a")]));
-    shows_there(run, [session("b")]).send(Msg::PickerOpen)
+        .event(listing([session("a")]))
+        .send(drives([driven("a")]));
+    shows_there(run, [session("b")])
+        .send(drives_in(there(), [driven("b")]))
+        .send(Msg::PickerOpen)
 }
 
 /// The rows the picker lists, as drawn: each name with where it is.
@@ -449,6 +453,7 @@ fn lines_of(run: &Scenario) -> Vec<(String, Option<String>)> {
         &view.home,
         &run.state().hosts,
         &run.state().tree,
+        &run.state().driven,
     )
     .into_iter()
     .map(|l| (l.name, l.place))
@@ -612,6 +617,7 @@ fn badges(run: &Scenario) -> Vec<(String, String)> {
         &view.home,
         &run.state().hosts,
         &run.state().tree,
+        &run.state().driven,
     )
     .into_iter()
     .map(|l| (l.name, l.badge))
@@ -620,13 +626,13 @@ fn badges(run: &Scenario) -> Vec<(String, String)> {
 
 #[test]
 fn a_finished_session_the_user_has_seen_stands_idle_in_the_picker_as_in_the_tree() {
-    let done = |id: &str| session(id).state(adroit_model::State::Done);
     let run = Scenario::new()
         .send(Msg::Opened {
             environment: here(),
             home: HOME.into(),
         })
-        .event(listing([done("a"), done("b")]))
+        .event(listing([session("a"), session("b")]))
+        .send(drives([driven("a").ended(), driven("b").ended()]))
         .send(show_in(
             session_tab("a"),
             &format!("{}/a", crate::testing::REPO),
@@ -654,6 +660,7 @@ fn session_ids(run: &Scenario) -> Vec<String> {
         &view.home,
         &run.state().hosts,
         &run.state().tree,
+        &run.state().driven,
     )
     .into_iter()
     .filter_map(|c| match c {
@@ -663,15 +670,15 @@ fn session_ids(run: &Scenario) -> Vec<String> {
     .collect()
 }
 
-/// The host listing the sessions `ids` in the states beside them, as its
-/// patch `seq`.
-fn standing(ids: &[(&str, adroit_model::State)], seq: u64) -> crate::testing::PatchBuilder {
-    crate::testing::patch(seq).listed(
-        crate::testing::listed().sessions(
-            ids.iter()
-                .map(|(id, state)| session(id).state(state.clone())),
-        ),
-    )
+/// The server listing the sessions `ids` it drives in the states beside
+/// them.
+fn standing(ids: &[(&str, adroit_model::State)]) -> Msg {
+    use adroit_model::State;
+    drives(ids.iter().map(|(id, state)| match state {
+        State::Working => driven(id).working(),
+        State::Done => driven(id).ended(),
+        _ => driven(id),
+    }))
 }
 
 #[test]
@@ -682,11 +689,8 @@ fn of_the_sessions_standing_alike_the_one_the_window_last_saw_change_comes_first
             environment: here(),
             home: HOME.into(),
         })
-        .event(listing([
-            session("a").state(Idle),
-            session("b").state(Idle),
-            session("c").state(Idle),
-        ]))
+        .event(listing([session("a"), session("b"), session("c")]))
+        .send(standing(&[("a", Idle), ("b", Idle), ("c", Idle)]))
         .send(Msg::PickerOpen);
     assert_eq!(
         session_ids(&run),
@@ -694,9 +698,9 @@ fn of_the_sessions_standing_alike_the_one_the_window_last_saw_change_comes_first
         "none seen to change yet"
     );
     let run = run
-        .event(standing(&[("a", Idle), ("b", Working), ("c", Idle)], 2))
-        .event(standing(&[("a", Idle), ("b", Idle), ("c", Working)], 3))
-        .event(standing(&[("a", Idle), ("b", Working), ("c", Working)], 4));
+        .send(standing(&[("a", Idle), ("b", Working), ("c", Idle)]))
+        .send(standing(&[("a", Idle), ("b", Idle), ("c", Working)]))
+        .send(standing(&[("a", Idle), ("b", Working), ("c", Working)]));
     assert_eq!(session_ids(&run), ["b", "c", "a"]);
 }
 
@@ -708,10 +712,8 @@ fn the_cursor_stays_on_its_session_while_a_change_of_state_moves_it() {
             environment: here(),
             home: HOME.into(),
         })
-        .event(listing([
-            session("a").state(Working),
-            session("b").state(Idle),
-        ]))
+        .event(listing([session("a"), session("b")]))
+        .send(standing(&[("a", Working), ("b", Idle)]))
         .send(Msg::PickerOpen)
         .send(ctrl("n"))
         .send(ctrl("n"));
@@ -722,6 +724,7 @@ fn the_cursor_stays_on_its_session_while_a_change_of_state_moves_it() {
             &view.home,
             &run.state().hosts,
             &run.state().tree,
+            &run.state().driven,
         )
         .into_iter()
         .nth(picker(run).list.cursor)
@@ -731,7 +734,7 @@ fn the_cursor_stays_on_its_session_while_a_change_of_state_moves_it() {
     };
     assert_eq!(was.id, "b");
     // `b` finishing moves it above `a`.
-    let run = run.event(standing(&[("a", Working), ("b", Done)], 2));
+    let run = run.send(standing(&[("a", Working), ("b", Done)]));
     assert_eq!(session_ids(&run), ["b", "a"]);
     let Some(Choice::Session(now)) = on(&run) else {
         panic!("the cursor is not on a session: {:?}", on(&run));

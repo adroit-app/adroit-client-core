@@ -83,6 +83,7 @@ pub fn entries(
         Target::Row(Item::Driven(..) | Item::Waiting(_, _)) => opens
             .into_iter()
             .chain(rename)
+            .chain([copy_name])
             .chain(here)
             .chain([close])
             .chain(ending)

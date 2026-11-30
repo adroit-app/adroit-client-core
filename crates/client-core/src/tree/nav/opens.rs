@@ -6,6 +6,7 @@ use adroit_model::{TerminalSession, Tree};
 
 use super::{Folds, Item, place_of};
 use crate::content::Tab;
+use crate::driven::DrivenView;
 use crate::tree::Place;
 
 /// What opening a row of the tree comes to, whichever key says where.
@@ -22,20 +23,21 @@ pub enum Opens {
     Unavailable,
 }
 
-/// Whether `item` has rows under it to fold.
-pub fn holds(item: &Item) -> bool {
-    item.fold_key().is_some()
+/// Whether `item` has rows under it to fold, as `folds` knows them.
+pub fn holds(item: &Item, folds: &Folds) -> bool {
+    folds.holds(item)
 }
 
 /// Whether opening `item` in place unfolds it instead of what [`opens`]
 /// says: a folded row shows its rows first, as fern's `l` does, so a
 /// worktree, which otherwise opens, can be unfolded again.
 pub fn unfolds(item: &Item, folds: &Folds) -> bool {
-    holds(item) && !folds.is_open(item)
+    holds(item, folds) && !folds.is_open(item)
 }
 
 /// What opening `item` shows: a file by its kind, in its viewer or in the
-/// editor; a worktree a new session. A pull request
+/// editor; a worktree a new session, which the window opens only where no
+/// session works. A pull request
 /// or an issue shows in a tab of its own, in its repository's checkout. A
 /// file of an environment not `local`, which the window's viewers cannot
 /// read, opens in the editor when it is text and nowhere when it is not.
@@ -143,8 +145,9 @@ pub enum Copied {
 }
 
 /// What copying `item` gives: the path of a file, a worktree or a
-/// workspace, the name of what runs.
-pub fn copied(item: &Item, terminals: &[TerminalSession]) -> Option<Copied> {
+/// workspace, the name of what runs, a session the server drives called as
+/// `driven` lists it.
+pub fn copied(item: &Item, terminals: &[TerminalSession], driven: &DrivenView) -> Option<Copied> {
     match item {
         Item::File { path, .. } | Item::Worktree(_, path) | Item::Workspace(_, path) => {
             Some(Copied::Path(path.clone()))
@@ -153,13 +156,14 @@ pub fn copied(item: &Item, terminals: &[TerminalSession]) -> Option<Copied> {
             .iter()
             .find(|t| t.id == *id)
             .map(|t| Copied::Name(t.name.clone())),
-        Item::Gathered(own) => copied(own, terminals),
+        Item::Driven(environment, _, id) | Item::Waiting(environment, id) => {
+            driven.get(environment, id).map(|d| Copied::Name(d.title()))
+        }
+        Item::Gathered(own) => copied(own, terminals, driven),
         Item::Environment(_)
-        | Item::Waiting(..)
         | Item::Across(..)
         | Item::Heading(..)
         | Item::GitHub(..)
-        | Item::Driven(..)
         | Item::GitHubItem(..)
         | Item::GitHubFailed(..) => None,
     }

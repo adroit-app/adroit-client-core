@@ -9,6 +9,7 @@ use adroit_protocol::{PastSight, PickSight, Request, WorkSnapshot};
 
 use crate::actions::Action;
 use crate::content::{self, Opening, TerminalAsk};
+use crate::driven::DrivenView;
 use crate::effect::Effect;
 use crate::host::Hosts;
 use crate::keymap::{Context, Step};
@@ -137,9 +138,16 @@ fn listed_dirs(work: Option<&WorkSnapshot>, dir: &Path) -> Option<Vec<PathBuf>> 
 }
 
 /// What the picker going to a session lists from every environment
-/// `hosts` holds, best first for what is typed, each session standing as
-/// `tree` shows it; the directories alone while it adds to the tree.
-pub fn go_rows(picker: &GoPicker, home: &Path, hosts: &Hosts, tree: &TreeView) -> Vec<Choice> {
+/// `hosts` holds, best first for what is typed, each session `driven` lists
+/// standing as `tree` shows it; the directories alone while it adds to the
+/// tree.
+pub fn go_rows(
+    picker: &GoPicker,
+    home: &Path,
+    hosts: &Hosts,
+    tree: &TreeView,
+    driven: &DrivenView,
+) -> Vec<Choice> {
     let github = hosts.each().filter_map(|(environment, host)| {
         Some(GitHubOffers {
             environment,
@@ -168,6 +176,7 @@ pub fn go_rows(picker: &GoPicker, home: &Path, hosts: &Hosts, tree: &TreeView) -
         all_sessions.extend(sessions(
             environment,
             tree::listed(host.work.as_ref()),
+            driven,
             &tree.completions,
             &tree.changes,
         ));
@@ -195,11 +204,19 @@ pub fn go_rows(picker: &GoPicker, home: &Path, hosts: &Hosts, tree: &TreeView) -
 
 /// The rows of [`go_rows`] as drawn: with more than one environment shown,
 /// each session and directory names the environment it is in.
-pub fn go_lines(picker: &GoPicker, home: &Path, hosts: &Hosts, tree: &TreeView) -> Vec<Line> {
+pub fn go_lines(
+    picker: &GoPicker,
+    home: &Path,
+    hosts: &Hosts,
+    tree: &TreeView,
+    driven: &DrivenView,
+) -> Vec<Line> {
     let several = hosts.each().nth(1).is_some();
-    labelled_lines(&go_rows(picker, home, hosts, tree), home, |environment| {
-        several.then(|| hosts.name(environment))
-    })
+    labelled_lines(
+        &go_rows(picker, home, hosts, tree, driven),
+        home,
+        |environment| several.then(|| hosts.name(environment)),
+    )
 }
 
 /// The rows of the picker's directory tree, each open directory's as the
@@ -346,14 +363,9 @@ pub(crate) fn press(state: &mut ViewState, key: &Key) -> Vec<Effect> {
     Vec::new()
 }
 
-fn rows_len(
-    view: &PickerView,
-    hosts: &Hosts,
-    tree: &TreeView,
-    driven: &crate::driven::DrivenView,
-) -> usize {
+fn rows_len(view: &PickerView, hosts: &Hosts, tree: &TreeView, driven: &DrivenView) -> usize {
     match &view.open {
-        Some(Picking::Go(p)) => go_rows(p, &view.home, hosts, tree).len(),
+        Some(Picking::Go(p)) => go_rows(p, &view.home, hosts, tree, driven).len(),
         Some(Picking::Resume(r)) => {
             resume::rows(r, &view.home, hosts.work(&r.environment), driven).map_or(0, |r| r.len())
         }
@@ -397,9 +409,15 @@ fn enter(picker: &mut GoPicker, work: Option<&WorkSnapshot>) {
 /// The row `at` chosen, by its place among those drawn.
 pub(crate) fn choose(state: &mut ViewState, at: usize) -> Vec<Effect> {
     let chosen = match &state.picker.open {
-        Some(Picking::Go(p)) => go_rows(p, &state.picker.home, &state.hosts, &state.tree)
-            .into_iter()
-            .nth(at),
+        Some(Picking::Go(p)) => go_rows(
+            p,
+            &state.picker.home,
+            &state.hosts,
+            &state.tree,
+            &state.driven,
+        )
+        .into_iter()
+        .nth(at),
         Some(Picking::Resume(_)) => return resume::choose(state, at),
         Some(Picking::Interrupted(_)) => return interrupted::choose(state, at),
         None => None,
@@ -533,20 +551,22 @@ fn under_cursor(state: &ViewState) -> Option<(EnvironmentId, PathBuf)> {
     if p.mode == Mode::Tree {
         return Some((p.environment.clone(), p.filer.cursor()?.path.clone()));
     }
-    match go_rows(p, &state.picker.home, &state.hosts, &state.tree)
-        .into_iter()
-        .nth(p.list.cursor)?
+    match go_rows(
+        p,
+        &state.picker.home,
+        &state.hosts,
+        &state.tree,
+        &state.driven,
+    )
+    .into_iter()
+    .nth(p.list.cursor)?
     {
         Choice::Scratch => {
             let environment = browsed(state);
             let scratch = scratch_of(state, &environment);
             Some((environment, scratch))
         }
-        Choice::Session(s) => {
-            let tree = tree::listed(state.hosts.work(&s.environment));
-            let (worktree, _) = tree::nav::find(tree, &s.id)?;
-            Some((s.environment.clone(), worktree.to_path_buf()))
-        }
+        Choice::Session(s) => Some((s.environment, s.worktree)),
         Choice::Directory(c) => Some((c.environment, c.path)),
         Choice::Clone(_) | Choice::Owner(_) | Choice::GitHubHelp => None,
     }
@@ -560,9 +580,15 @@ fn clone_under_cursor(state: &ViewState) -> Option<CloneOffer> {
     if p.mode == Mode::Tree {
         return None;
     }
-    match go_rows(p, &state.picker.home, &state.hosts, &state.tree)
-        .into_iter()
-        .nth(p.list.cursor)?
+    match go_rows(
+        p,
+        &state.picker.home,
+        &state.hosts,
+        &state.tree,
+        &state.driven,
+    )
+    .into_iter()
+    .nth(p.list.cursor)?
     {
         Choice::Clone(offer) => Some(offer),
         _ => None,
@@ -662,12 +688,17 @@ pub(crate) fn take_offers(view: &mut PickerView, hosts: &Hosts) {
 /// sessions change state or a host offers more, not on whatever comes to sit
 /// at its place; on the first row once that row is gone. Moving it, or
 /// typing, puts it where that says.
-pub(crate) fn keep_cursor(view: &mut PickerView, hosts: &Hosts, tree: &TreeView) {
+pub(crate) fn keep_cursor(
+    view: &mut PickerView,
+    hosts: &Hosts,
+    tree: &TreeView,
+    driven: &DrivenView,
+) {
     let PickerView { home, open } = view;
     let Some(Picking::Go(picker)) = open else {
         return;
     };
-    let rows = go_rows(picker, home, hosts, tree);
+    let rows = go_rows(picker, home, hosts, tree, driven);
     if let Some((list, on)) = &picker.held
         && *list == picker.list
         && rows.get(picker.list.cursor).is_none_or(|c| !c.same_row(on))

@@ -1,14 +1,11 @@
 use crate::testing::here;
-use adroit_model::{Session, Wait};
 use adroit_protocol::{Sight, TreeChange};
 
 use super::*;
 use crate::actions::Action;
 use crate::msg::Msg;
 use crate::scenario::Scenario;
-use crate::testing::{
-    self, driven, drives_in, listing, patch, session, session_tab, shell, show_in,
-};
+use crate::testing::{self, driven, drives_in, patch, session_tab, shell, show_in};
 
 fn rows(run: &Scenario) -> Vec<Item> {
     run.state().tree.rows().to_vec()
@@ -29,6 +26,28 @@ fn sights(run: &Scenario) -> Vec<TreeSight> {
             _ => None,
         })
         .collect()
+}
+
+/// What the host lists: the main checkout of [`testing::REPO`] and each other
+/// of `dirs` as a worktree of it, nothing running in any; the sessions the
+/// server drives are listed apart.
+fn placed(dirs: &[&str]) -> testing::ListedBuilder {
+    let checkout = |dir: &str| testing::worktree(dir, testing::REPO, "main");
+    dirs.iter().filter(|dir| **dir != testing::REPO).fold(
+        testing::listed()
+            .found(testing::REPO, Some(checkout(testing::REPO)))
+            .kept(testing::REPO),
+        |listed, dir| {
+            listed
+                .found(*dir, Some(checkout(dir)))
+                .worktree(checkout(dir))
+        },
+    )
+}
+
+/// The host's first word, listing what [`placed`] lists.
+fn placing(dirs: &[&str]) -> testing::SnapshotBuilder {
+    testing::snapshot().listed(placed(dirs))
 }
 
 #[test]
@@ -67,13 +86,12 @@ fn leaving_the_sidebar_or_opening_a_menu_stops_typing_into_the_filter() {
 
 #[test]
 fn a_finished_session_is_seen_once_shown_while_the_user_is_in_the_window() {
-    let done = |id: &str| session(id).cwd("/r").state(State::Done);
     let finished = |run: &Scenario, id: &str| -> State {
-        let tree = listed(run.state().hosts.own().work.as_ref()).clone();
-        let (_, s) = nav::find(&tree, id).unwrap();
-        run.state().tree.completions.state(s).clone()
+        let state = run.state().driven.get(&here(), id).unwrap().state();
+        run.state().tree.completions.state(id, &state).clone()
     };
-    let listed_done = Scenario::new().event(listing([done("a"), done("b")]));
+    let ended = || testing::drives([driven("a").dir("/r").ended(), driven("b").dir("/r").ended()]);
+    let listed_done = Scenario::new().event(placing(&[])).send(ended());
     assert_eq!(finished(&listed_done, "a"), State::Done);
     let shown = listed_done.send(show_in(session_tab("a"), "/r"));
     assert_eq!(finished(&shown, "a"), State::Idle);
@@ -84,7 +102,8 @@ fn a_finished_session_is_seen_once_shown_while_the_user_is_in_the_window() {
     // Shown while the window is in the back, it is not seen yet.
     let away = Scenario::new()
         .send(Msg::WindowFocused(false))
-        .event(listing([done("a")]))
+        .event(placing(&[]))
+        .send(ended())
         .send(show_in(session_tab("a"), "/r"));
     assert_eq!(finished(&away, "a"), State::Done);
     let back = away.send(Msg::WindowFocused(true));
@@ -94,13 +113,10 @@ fn a_finished_session_is_seen_once_shown_while_the_user_is_in_the_window() {
 #[test]
 fn the_rows_are_built_from_what_the_host_lists() {
     let run = Scenario::new()
-        .event(listing([
-            session("a").cwd("/r"),
-            session("b").cwd("/r/w").waiting(Wait::Permission),
-        ]))
+        .event(placing(&["/r", "/r/w"]))
         .send(drives_in(
             here(),
-            [driven("a").dir("/r"), driven("b").dir("/r/w")],
+            [driven("a").dir("/r"), driven("b").dir("/r/w").waiting()],
         ));
     let got = rows(&run);
     assert!(got.contains(&Item::Workspace(here(), "/r".into())));
@@ -126,13 +142,13 @@ fn only_the_environment_s_heading_is_listed_before_its_host_lists_anything() {
 #[test]
 fn the_filter_narrows_the_rows_and_the_waiting_ones() {
     let run = Scenario::new()
-        .event(listing([
-            session("apple").cwd("/r"),
-            session("berry").cwd("/r").waiting(Wait::Permission),
-        ]))
+        .event(placing(&["/r"]))
         .send(drives_in(
             here(),
-            [driven("apple").dir("/r"), driven("berry").dir("/r")],
+            [
+                driven("apple").dir("/r"),
+                driven("berry").dir("/r").waiting(),
+            ],
         ))
         .send(Msg::TreeFilter("app".into()));
     let got = rows(&run);
@@ -146,7 +162,7 @@ fn the_filter_narrows_the_rows_and_the_waiting_ones() {
 fn a_folded_workspace_hides_its_rows_until_unfolded() {
     let ws = Item::Workspace(here(), "/r".into());
     let run = Scenario::new()
-        .event(listing([session("a").cwd("/r")]))
+        .event(placing(&["/r"]))
         .send(drives_in(here(), [driven("a").dir("/r")]))
         .send(Msg::TreeFold {
             row: ws.clone(),
@@ -161,13 +177,7 @@ fn a_folded_workspace_hides_its_rows_until_unfolded() {
 fn a_workspace_where_nothing_runs_is_listed_folded() {
     let notes = Item::Workspace(here(), "/notes".into());
     let run = Scenario::new()
-        .event(
-            testing::snapshot().listed(
-                testing::listed()
-                    .session(session("a").cwd("/r"))
-                    .kept("/notes"),
-            ),
-        )
+        .event(testing::snapshot().listed(placed(&[]).kept("/notes")))
         .send(drives_in(here(), [driven("a").dir("/r")]));
     let after = |run: &Scenario| {
         let got = rows(run);
@@ -184,7 +194,7 @@ fn a_workspace_where_nothing_runs_is_listed_folded() {
 fn the_keys_move_the_selection_through_the_rows() {
     let base = || {
         Scenario::new()
-            .event(listing([session("a").cwd("/r")]))
+            .event(placing(&["/r"]))
             .send(drives_in(here(), [driven("a").dir("/r")]))
             .send(Msg::TreeSelect(Some(Item::Driven(
                 here(),
@@ -216,7 +226,7 @@ fn the_keys_move_the_selection_through_the_rows() {
 fn the_fold_key_folds_an_open_node_or_else_the_one_it_sits_under() {
     let heading = Item::Heading(here(), "/r".into(), Heading::Sessions);
     let run = Scenario::new()
-        .event(listing([session("a").cwd("/r")]))
+        .event(placing(&["/r"]))
         .send(drives_in(here(), [driven("a").dir("/r")]))
         .send(Msg::TreeSelect(Some(Item::Driven(
             here(),
@@ -233,7 +243,7 @@ fn the_fold_key_folds_an_open_node_or_else_the_one_it_sits_under() {
 fn with_src() -> (Scenario, Item) {
     let files = Item::Heading(here(), "/r".into(), Heading::Files);
     let run = Scenario::new()
-        .event(listing([session("a").cwd("/r")]))
+        .event(placing(&["/r"]))
         .send(drives_in(here(), [driven("a").dir("/r")]))
         .send(Msg::TreeFold {
             row: files,
@@ -352,7 +362,7 @@ fn hidden_files_are_listed_only_while_shown() {
 fn going_into_an_open_node_selects_its_first_row_and_keeps_it_open() {
     let heading = Item::Heading(here(), "/r".into(), Heading::Sessions);
     let run = Scenario::new()
-        .event(listing([session("a").cwd("/r")]))
+        .event(placing(&["/r"]))
         .send(drives_in(here(), [driven("a").dir("/r")]))
         .send(Msg::TreeSelect(Some(heading.clone())))
         .send(Msg::TreeKey(Key::Into));
@@ -384,11 +394,11 @@ fn moving_away_before_a_directory_is_read_stays_where_it_went() {
 #[test]
 fn a_selected_row_that_leaves_gives_way_to_its_other_row() {
     let run = Scenario::new()
-        .event(listing([session("a").cwd("/r").waiting(Wait::Permission)]))
-        .send(drives_in(here(), [driven("a").dir("/r")]))
+        .event(placing(&["/r"]))
+        .send(drives_in(here(), [driven("a").dir("/r").waiting()]))
         .send(show_in(session_tab("a"), "/r"))
         .send(Msg::TreeSelect(Some(Item::Waiting(here(), "a".into()))))
-        .event(patch(2).listed(testing::listed().sessions([session("a").cwd("/r")])));
+        .send(drives_in(here(), [driven("a").dir("/r")]));
     assert_eq!(
         selected(&run),
         Some(Item::Driven(here(), "/r".into(), "a".into()))
@@ -398,7 +408,7 @@ fn a_selected_row_that_leaves_gives_way_to_its_other_row() {
 #[test]
 fn a_row_selected_ahead_of_being_listed_stays_until_it_is() {
     let run = Scenario::new()
-        .event(listing([session("a").cwd("/r")]))
+        .event(placing(&["/r"]))
         .send(drives_in(here(), [driven("a").dir("/r")]))
         .send(show_in(session_tab("a"), "/r"))
         .send(Msg::TreeSelect(Some(Item::Driven(
@@ -410,14 +420,10 @@ fn a_row_selected_ahead_of_being_listed_stays_until_it_is() {
         selected(&run),
         Some(Item::Driven(here(), "/r".into(), "new".into()))
     );
-    let listed =
-        run.event(patch(2).listed(
-            testing::listed().sessions([session("a").cwd("/r"), session("new").cwd("/r")]),
-        ))
-        .send(drives_in(
-            here(),
-            [driven("a").dir("/r"), driven("new").dir("/r")],
-        ));
+    let listed = run.event(patch(2).listed(placed(&["/r"]))).send(drives_in(
+        here(),
+        [driven("a").dir("/r"), driven("new").dir("/r")],
+    ));
     assert_eq!(
         selected(&listed),
         Some(Item::Driven(here(), "/r".into(), "new".into()))
@@ -426,7 +432,6 @@ fn a_row_selected_ahead_of_being_listed_stays_until_it_is() {
 
 #[test]
 fn the_selection_follows_the_window_unless_moved_by_hand() {
-    let sessions = vec![session("a").cwd("/r"), session("b").cwd("/r")];
     // (selection before the switch, selection after it)
     let cases = [
         (None, Some(Item::Driven(here(), "/r".into(), "b".into()))),
@@ -441,7 +446,7 @@ fn the_selection_follows_the_window_unless_moved_by_hand() {
     ];
     for (before, after) in cases {
         let run = Scenario::new()
-            .event(listing(sessions.clone()))
+            .event(placing(&["/r"]))
             .send(drives_in(
                 here(),
                 [driven("a").dir("/r"), driven("b").dir("/r")],
@@ -461,7 +466,7 @@ fn the_rows_are_the_work_of_the_window_s_environment() {
             home: Default::default(),
             environment: here.clone(),
         })
-        .event(listing([session("a").cwd("/r")]))
+        .event(placing(&["/r"]))
         .send(drives_in(here.clone(), [driven("a").dir("/r")]));
     assert!(!rows(&run).is_empty());
     assert!(rows(&run).iter().all(|row| row.environment() == &here));
@@ -471,7 +476,7 @@ fn the_rows_are_the_work_of_the_window_s_environment() {
 fn the_host_keeps_read_the_files_the_rows_list() {
     let files = Item::Heading(here(), "/r".into(), Heading::Files);
     let run = Scenario::new()
-        .event(listing([session("a").cwd("/r")]))
+        .event(placing(&["/r"]))
         .send(drives_in(here(), [driven("a").dir("/r")]))
         .send(Msg::TreeFold {
             row: files.clone(),
@@ -532,7 +537,7 @@ fn on_github() -> TreeChange {
 fn the_host_keeps_read_the_listings_on_github_the_rows_hold_open() {
     let pulls = Item::GitHub(here(), "/r".into(), Listing::Pulls);
     let run = Scenario::new()
-        .event(listing([session("a").cwd("/r")]))
+        .event(placing(&["/r"]))
         .send(drives_in(here(), [driven("a").dir("/r")]))
         .event(patch(2).change(on_github()));
     assert!(rows(&run).contains(&pulls));
@@ -557,7 +562,7 @@ fn opening_a_pull_request_or_an_issue_shows_it_in_a_tab_of_its_own_in_its_reposi
     let pull = Item::GitHubItem(here(), "/r".into(), Listing::Pulls, 7);
     for remote in [false, true] {
         let mut run = Scenario::new()
-            .event(listing([session("a").cwd("/r")]))
+            .event(placing(&["/r"]))
             .send(drives_in(here(), [driven("a").dir("/r")]))
             .event(patch(2).change(on_github()));
         if remote {
@@ -590,7 +595,7 @@ fn opening_a_pull_request_or_an_issue_shows_it_in_a_tab_of_its_own_in_its_reposi
 #[test]
 fn a_pull_request_s_tab_is_named_by_its_title_where_the_window_shows_it() {
     let run = Scenario::new()
-        .event(listing([session("a").cwd("/r")]))
+        .event(placing(&["/r"]))
         .send(drives_in(here(), [driven("a").dir("/r")]))
         .event(patch(2).change(on_github()))
         .send(Msg::OpenRow {
@@ -599,7 +604,12 @@ fn a_pull_request_s_tab_is_named_by_its_title_where_the_window_shows_it() {
             take_keys: true,
         });
     let showing = run.state().content.showing();
-    let crumbs = crumbs(&showing, run.state().hosts.work(&here())).unwrap();
+    let crumbs = crumbs(
+        &showing,
+        run.state().hosts.work(&here()),
+        &run.state().driven,
+    )
+    .unwrap();
     assert_eq!(crumbs.target, "Fix it");
 }
 
@@ -626,7 +636,7 @@ fn the_status_line_says_why_the_sessions_cannot_be_listed_while_they_cannot() {
         error: error.map(Into::into),
     };
     let run = Scenario::new()
-        .event(listing(Vec::<Session>::new()))
+        .event(testing::snapshot().listed(testing::listed()))
         .event(patch(2).change(failing(Some("no daemon"))));
     assert_eq!(run.state().chrome.status.line.as_deref(), Some("no daemon"));
     let read = run.event(patch(3).change(failing(None)));
@@ -634,28 +644,30 @@ fn the_status_line_says_why_the_sessions_cannot_be_listed_while_they_cannot() {
 }
 
 #[test]
-fn the_header_names_where_the_focused_window_is() {
+fn the_header_names_where_the_focused_window_is_and_a_session_by_its_title() {
     let run = Scenario::new()
-        .event(listing([session("a").cwd("/r")]))
-        .send(drives_in(here(), [driven("a").dir("/r")]))
+        .event(placing(&["/r"]))
+        .send(drives_in(here(), [driven("a").dir("/r").name("fix it")]))
         .send(show_in(session_tab("a"), "/r"));
     let got = crumbs(
         &run.state().content.showing(),
         run.state().hosts.own().work.as_ref(),
+        &run.state().driven,
     );
     assert_eq!(
         got,
         Some(Crumbs {
             workspace: Some(("r".into(), false)),
             worktree: "/r".into(),
-            target: "a".into(),
+            target: "fix it".into(),
         })
     );
     let nothing = run.send(Msg::Window(crate::actions::Action::TabClose));
     assert_eq!(
         crumbs(
             &nothing.state().content.showing(),
-            nothing.state().hosts.own().work.as_ref()
+            nothing.state().hosts.own().work.as_ref(),
+            &nothing.state().driven,
         ),
         None
     );
@@ -664,7 +676,7 @@ fn the_header_names_where_the_focused_window_is() {
 #[test]
 fn a_tab_is_placed_in_the_worktree_its_thing_is_in() {
     let tree = adroit_model::testing::tree()
-        .session(session("a").cwd("/r/w"))
+        .terminal(shell(1, "/r/w"))
         .checkout("/r/w", "/r", "b")
         .build();
     let shell = shell(7, "/r/w/src");
@@ -706,9 +718,9 @@ fn two_environments() -> Scenario {
             environment: there(),
             name: "Work machine".into(),
         })
-        .event_from(here(), listing([session("a").cwd("/r")]))
+        .event_from(here(), placing(&["/r"]))
         .send(drives_in(here(), [driven("a").dir("/r")]))
-        .event_from(there(), listing([session("b").cwd("/r")]))
+        .event_from(there(), placing(&["/r"]))
         .send(drives_in(there(), [driven("b").dir("/r")]))
 }
 
@@ -721,7 +733,7 @@ fn at(rows: &[Item], item: &Item) -> usize {
 #[test]
 fn a_window_showing_one_environment_heads_it_too() {
     let run = Scenario::new()
-        .event(listing([session("a").cwd("/r")]))
+        .event(placing(&["/r"]))
         .send(drives_in(here(), [driven("a").dir("/r")]));
     let got = rows(&run);
     let ws = Item::Workspace(here(), "/r".into());
@@ -774,7 +786,7 @@ fn the_same_directory_in_two_environments_is_two_rows() {
 fn an_environment_heading_is_named_by_the_name_it_was_opened_with_or_else_its_id() {
     let run = two_environments().event_from(
         EnvironmentId::new("elsewhere"),
-        listing(Vec::<Session>::new()),
+        testing::snapshot().listed(testing::listed()),
     );
     let hosts = &run.state().hosts;
     assert_eq!(hosts.name(&there()), "Work machine");
@@ -811,30 +823,20 @@ fn the_fold_key_on_an_environment_s_top_row_folds_the_environment() {
     assert!(rows(&run).contains(&Item::Driven(here(), "/r".into(), "a".into())));
 }
 
+/// Two environments, each whose server drives a session waiting on the
+/// user: `a` here and `b` there.
 fn both_waiting() -> Scenario {
     Scenario::new()
-        .event_from(
-            here(),
-            listing([session("a").cwd("/r").waiting(Wait::Permission)]),
-        )
-        .send(drives_in(here(), [driven("a").dir("/r")]))
-        .event_from(
-            there(),
-            listing([session("b").cwd("/r").waiting(Wait::Permission)]),
-        )
-        .send(drives_in(there(), [driven("b").dir("/r")]))
+        .event_from(here(), placing(&["/r"]))
+        .send(drives_in(here(), [driven("a").dir("/r").waiting()]))
+        .event_from(there(), placing(&["/r"]))
+        .send(drives_in(there(), [driven("b").dir("/r").waiting()]))
 }
 
 #[test]
 fn what_waits_on_the_user_is_gathered_from_every_environment() {
     let run = both_waiting();
-    let waiting: Vec<_> = run
-        .state()
-        .tree
-        .waiting()
-        .iter()
-        .map(|(environment, it)| (environment.clone(), it.session.id.clone()))
-        .collect();
+    let waiting = run.state().tree.waiting().to_vec();
     assert_eq!(
         waiting,
         [(here(), "a".to_string()), (there(), "b".to_string())]
@@ -851,13 +853,14 @@ fn what_waits_on_the_user_is_gathered_from_every_environment() {
 
 #[test]
 fn the_sessions_waiting_on_the_user_are_counted_by_environment() {
-    let run = both_waiting().event_from(
+    let run = both_waiting().send(drives_in(
         there(),
-        patch(2).listed(testing::listed().sessions([
-            session("b").cwd("/r").waiting(Wait::Permission),
-            session("c").cwd("/r").waiting(Wait::Permission),
-        ])),
-    );
+        [
+            driven("b").dir("/r").waiting(),
+            driven("c").dir("/r").waiting(),
+            driven("d").dir("/r"),
+        ],
+    ));
     let view = &run.state().tree;
     assert_eq!(view.waiting_in(&here()), 1);
     assert_eq!(view.waiting_in(&there()), 2);
@@ -1704,4 +1707,186 @@ fn off_the_files_nothing_is_opened_with_the_system() {
         let run = on_row(row.clone()).send(perform(Action::FileSystem));
         assert_eq!(run.last_effects(), [], "{row:?}");
     }
+}
+
+/// A window whose server drives, in the worktree `/r`, `p` and the two
+/// sessions it started, `k1` and `k2`, and `k1` the one it started, `g`;
+/// `s` stands alone.
+fn family() -> Scenario {
+    Scenario::new().event(placing(&["/r"])).send(drives_in(
+        here(),
+        [
+            driven("g")
+                .dir("/r")
+                .name("grandchild")
+                .code("gggg")
+                .parent("kkk2"),
+            driven("k1")
+                .dir("/r")
+                .name("first child")
+                .code("kkk2")
+                .parent("pppp"),
+            driven("k2")
+                .dir("/r")
+                .name("second child")
+                .code("kkk3")
+                .parent("pppp"),
+            driven("p").dir("/r").name("parent").code("pppp"),
+            driven("s").dir("/r").name("alone").code("ssss"),
+        ],
+    ))
+}
+
+fn row(id: &str) -> Item {
+    Item::Driven(here(), "/r".into(), id.into())
+}
+
+/// The sessions among the rows, in their order, each by its id.
+fn sessions_listed(run: &Scenario) -> Vec<String> {
+    rows(run)
+        .into_iter()
+        .filter_map(|r| match r {
+            Item::Driven(_, _, id) => Some(id),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_session_is_listed_under_the_one_that_started_it_a_level_deeper() {
+    let run = family();
+    assert_eq!(sessions_listed(&run), ["p", "k1", "g", "k2", "s"]);
+    let view = &run.state().tree;
+    let depth = |id: &str| view.depth(&row(id));
+    assert_eq!(depth("k1"), depth("p") + 1);
+    assert_eq!(depth("k2"), depth("p") + 1);
+    assert_eq!(depth("g"), depth("p") + 2);
+    assert_eq!(depth("s"), depth("p"));
+    assert_eq!(view.parent(&row("k1")), Some(row("p")));
+    assert_eq!(view.parent(&row("g")), Some(row("k1")));
+    assert_eq!(view.parent(&row("k2")), Some(row("p")));
+    assert_eq!(view.parent(&row("s")), view.parent(&row("p")));
+}
+
+#[test]
+fn a_session_whose_starter_is_not_listed_sits_as_one_started_by_the_user() {
+    let run = Scenario::new().event(placing(&["/r"])).send(drives_in(
+        here(),
+        [
+            driven("k").dir("/r").code("kkkk").parent("zzzz"),
+            driven("s").dir("/r").code("ssss"),
+        ],
+    ));
+    let view = &run.state().tree;
+    assert_eq!(view.depth(&row("k")), view.depth(&row("s")));
+    assert_eq!(view.parent(&row("k")), view.parent(&row("s")));
+}
+
+#[test]
+fn folding_a_session_that_started_others_hides_them_and_one_that_started_none_does_not_fold() {
+    let run = family();
+    let folds = &run.state().tree.folds;
+    assert!(nav::holds(&row("p"), folds));
+    assert!(nav::holds(&row("k1"), folds));
+    assert!(!nav::holds(&row("k2"), folds));
+    assert!(!nav::holds(&row("s"), folds));
+    let folded = run.send(Msg::TreeFold {
+        row: row("p"),
+        open: false,
+    });
+    assert_eq!(sessions_listed(&folded), ["p", "s"]);
+    let inner = family().send(Msg::TreeFold {
+        row: row("k1"),
+        open: false,
+    });
+    assert_eq!(sessions_listed(&inner), ["p", "k1", "k2", "s"]);
+    let back = folded.send(Msg::TreeFoldToggle(row("p")));
+    assert_eq!(sessions_listed(&back), ["p", "k1", "g", "k2", "s"]);
+}
+
+#[test]
+fn the_fold_key_on_a_started_session_folds_the_one_that_started_it() {
+    let run = family()
+        .send(Msg::TreeSelect(Some(row("k2"))))
+        .send(Msg::TreeKey(Key::Fold));
+    assert_eq!(selected(&run), Some(row("p")));
+    assert_eq!(sessions_listed(&run), ["p", "s"]);
+}
+
+#[test]
+fn the_filter_keeps_a_session_with_the_ones_that_started_it_and_those_it_started() {
+    let parent = family().send(Msg::TreeFilter("parent".into()));
+    assert_eq!(sessions_listed(&parent), ["p", "k1", "g", "k2"]);
+    let child = family().send(Msg::TreeFilter("grandchild".into()));
+    assert_eq!(sessions_listed(&child), ["p", "k1", "g"]);
+}
+
+#[test]
+fn a_filter_naming_a_worktree_keeps_the_sessions_working_there() {
+    let run = Scenario::new()
+        .event(placing(&["/r", "/r/oauth"]))
+        .send(drives_in(
+            here(),
+            [driven("a").dir("/r/oauth"), driven("b").dir("/r")],
+        ))
+        .send(Msg::TreeFilter("oauth".into()));
+    let mut listed: Vec<String> = rows(&run)
+        .iter()
+        .filter_map(|r| match r.own() {
+            Item::Driven(_, _, id) => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    listed.dedup();
+    assert_eq!(listed, ["a"]);
+}
+
+#[test]
+fn a_workspace_where_only_a_session_the_server_drives_works_is_listed_open() {
+    let run = Scenario::new()
+        .event(testing::snapshot().listed(placed(&[]).kept("/notes")))
+        .send(drives_in(here(), [driven("a").dir("/r")]));
+    assert!(
+        run.state()
+            .tree
+            .folds
+            .is_open(&Item::Workspace(here(), "/r".into()))
+    );
+    assert!(
+        !run.state()
+            .tree
+            .folds
+            .is_open(&Item::Workspace(here(), "/notes".into()))
+    );
+}
+
+#[test]
+fn the_inbox_lists_the_sessions_that_wait_and_drops_one_once_it_no_longer_does() {
+    let run = Scenario::new().event(placing(&["/r"])).send(drives_in(
+        here(),
+        [driven("a").dir("/r").waiting(), driven("b").dir("/r")],
+    ));
+    assert_eq!(rows(&run).last(), Some(&Item::Waiting(here(), "a".into())));
+    assert_eq!(run.state().tree.waiting_in(&here()), 1);
+    let answered = run.send(drives_in(
+        here(),
+        [driven("a").dir("/r"), driven("b").dir("/r")],
+    ));
+    assert!(
+        !rows(&answered)
+            .iter()
+            .any(|r| matches!(r, Item::Waiting(..)))
+    );
+    assert_eq!(answered.state().tree.waiting_in(&here()), 0);
+}
+
+#[test]
+fn the_sessions_at_work_are_counted_over_every_environment() {
+    let run = two_environments()
+        .send(drives_in(here(), [driven("a").dir("/r").working()]))
+        .send(drives_in(
+            there(),
+            [driven("b").dir("/r").working(), driven("c").dir("/r")],
+        ));
+    assert_eq!(working(&run.state().driven), 2);
 }

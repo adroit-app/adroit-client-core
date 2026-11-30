@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use adroit_model::{EnvironmentId, State, Tree};
+use adroit_model::{EnvironmentId, State};
 
 /// The words of the states as shown, the one that needs the user most first:
 /// one waiting on the user, one finished the user has not seen, one that
@@ -53,24 +53,29 @@ pub struct Changes {
 }
 
 impl Changes {
-    /// Take in the sessions `environment`'s host lists as `tree`: one whose
-    /// state differs from the last seen, or that came after the host was
-    /// first heard from, counts as changed now.
-    pub fn see(&mut self, environment: &EnvironmentId, tree: &Tree) {
+    /// Take in the sessions of `environment`, each by its id and how it
+    /// stands: one whose state differs from the last seen, or that came after
+    /// the environment was first heard from, counts as changed now.
+    pub fn see(
+        &mut self,
+        environment: &EnvironmentId,
+        sessions: impl IntoIterator<Item = (String, State)>,
+    ) {
         let first = self.heard.insert(environment.clone());
         let mut listed = BTreeSet::new();
-        for (_, s) in tree.sessions() {
-            let key = (environment.clone(), s.id.clone());
+        for (id, now) in sessions {
+            let key = (environment.clone(), id);
             let changed = match self.last.get(&key) {
-                Some((state, _)) => *state != s.state,
+                Some((state, _)) => *state != now,
                 None => !first,
             };
             if changed {
                 self.count += 1;
-                self.last.insert(key.clone(), (s.state.clone(), self.count));
+                self.last.insert(key.clone(), (now, self.count));
             } else if !self.last.contains_key(&key) {
-                self.last.insert(key.clone(), (s.state.clone(), 0));
+                self.last.insert(key.clone(), (now, 0));
             }
+
             listed.insert(key);
         }
         self.last
@@ -89,17 +94,15 @@ impl Changes {
 #[cfg(test)]
 mod tests {
     use adroit_model::Wait;
-    use adroit_model::testing::{self, session};
 
     use super::*;
 
-    fn tree(states: &[(&str, State)]) -> Tree {
+    /// The sessions `states` names, each by its id and how it stands.
+    fn listed(states: &[(&str, State)]) -> Vec<(String, State)> {
         states
             .iter()
-            .fold(testing::tree(), |t, (id, state)| {
-                t.session(session(*id).cwd("/r").state(state.clone()))
-            })
-            .build()
+            .map(|(id, state)| (id.to_string(), state.clone()))
+            .collect()
     }
 
     fn here() -> EnvironmentId {
@@ -161,7 +164,10 @@ mod tests {
     #[test]
     fn the_sessions_listed_when_a_host_is_first_heard_from_count_as_never_changed() {
         let mut changes = Changes::default();
-        changes.see(&here(), &tree(&[("a", State::Working), ("b", State::Done)]));
+        changes.see(
+            &here(),
+            listed(&[("a", State::Working), ("b", State::Done)]),
+        );
         assert_eq!(changes.last(&here(), "a"), 0);
         assert_eq!(changes.last(&here(), "b"), 0);
     }
@@ -171,25 +177,28 @@ mod tests {
         let mut changes = Changes::default();
         changes.see(
             &here(),
-            &tree(&[("a", State::Working), ("b", State::Working)]),
+            listed(&[("a", State::Working), ("b", State::Working)]),
         );
-        changes.see(&here(), &tree(&[("a", State::Idle), ("b", State::Working)]));
-        changes.see(&here(), &tree(&[("a", State::Idle), ("b", State::Done)]));
+        changes.see(
+            &here(),
+            listed(&[("a", State::Idle), ("b", State::Working)]),
+        );
+        changes.see(&here(), listed(&[("a", State::Idle), ("b", State::Done)]));
         assert!(changes.last(&here(), "b") > changes.last(&here(), "a"));
         assert!(changes.last(&here(), "a") > 0);
         // The same state listed again is no change.
         let before = changes.clone();
-        changes.see(&here(), &tree(&[("a", State::Idle), ("b", State::Done)]));
+        changes.see(&here(), listed(&[("a", State::Idle), ("b", State::Done)]));
         assert_eq!(changes, before);
     }
 
     #[test]
     fn a_session_that_comes_after_its_host_was_heard_from_counts_as_changed() {
         let mut changes = Changes::default();
-        changes.see(&here(), &tree(&[("a", State::Working)]));
+        changes.see(&here(), listed(&[("a", State::Working)]));
         changes.see(
             &here(),
-            &tree(&[("a", State::Working), ("n", State::Starting)]),
+            listed(&[("a", State::Working), ("n", State::Starting)]),
         );
         assert!(changes.last(&here(), "n") > 0);
     }
@@ -198,10 +207,10 @@ mod tests {
     fn each_environment_is_heard_from_on_its_own_and_keeps_its_own_sessions() {
         let there = EnvironmentId::new("there");
         let mut changes = Changes::default();
-        changes.see(&here(), &tree(&[("a", State::Working)]));
-        changes.see(&there, &tree(&[("a", State::Idle)]));
+        changes.see(&here(), listed(&[("a", State::Working)]));
+        changes.see(&there, listed(&[("a", State::Idle)]));
         assert_eq!(changes.last(&there, "a"), 0);
-        changes.see(&there, &tree(&[("a", State::Done)]));
+        changes.see(&there, listed(&[("a", State::Done)]));
         assert!(changes.last(&there, "a") > 0);
         assert_eq!(changes.last(&here(), "a"), 0);
     }
@@ -209,10 +218,10 @@ mod tests {
     #[test]
     fn a_session_gone_is_forgotten_and_counts_as_changed_should_it_come_back() {
         let mut changes = Changes::default();
-        changes.see(&here(), &tree(&[("a", State::Working)]));
-        changes.see(&here(), &tree(&[]));
+        changes.see(&here(), listed(&[("a", State::Working)]));
+        changes.see(&here(), listed(&[]));
         assert!(changes.last.is_empty());
-        changes.see(&here(), &tree(&[("a", State::Working)]));
+        changes.see(&here(), listed(&[("a", State::Working)]));
         assert!(changes.last(&here(), "a") > 0);
     }
 }

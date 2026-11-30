@@ -391,7 +391,7 @@ fn the_prompt_shows_what_is_written_for_what_the_focused_window_shows() {
 }
 
 #[test]
-fn the_prompt_s_neovim_is_offered_the_middle_s_files_each_time_they_change() {
+fn the_prompt_s_neovim_is_offered_the_sessions_and_the_middle_s_files_each_time_they_change() {
     use crate::complete::Offer;
     use adroit_protocol::{PlaceChange, PlaceRead};
     let offers = |run: &Scenario| -> Vec<Effect> {
@@ -410,7 +410,7 @@ fn the_prompt_s_neovim_is_offered_the_middle_s_files_each_time_they_change() {
     assert_eq!(
         offers(&runs),
         [
-            Effect::PromptOffer(Vec::new()),
+            Effect::PromptOffer(vec![Offer::session("a-name")]),
             Effect::PromptRoot(Some("/r/a".into())),
         ]
     );
@@ -423,7 +423,10 @@ fn the_prompt_s_neovim_is_offered_the_middle_s_files_each_time_they_change() {
     });
     assert_eq!(
         offers(&read),
-        [Effect::PromptOffer(vec![Offer::file("src/lib.rs")])]
+        [Effect::PromptOffer(vec![
+            Offer::session("a-name"),
+            Offer::file("src/lib.rs"),
+        ])]
     );
     let unchanged = read.send(Msg::Focus(crate::content::Area::Prompt));
     assert!(offers(&unchanged).is_empty());

@@ -211,8 +211,10 @@ pub(crate) fn act(state: &mut ViewState, action: Action) -> Vec<Effect> {
         }
         Action::SessionNext | Action::SessionPrev => {
             let environment = state.hosts.environment_of(state.content.active()).clone();
+            let sessions: Vec<&crate::driven::Driven> = state.driven.of(&environment).collect();
             let next = nav::next_session(
                 tree::listed(state.hosts.work(&environment)),
+                &sessions,
                 state.content.active(),
                 state.content.place.as_ref(),
                 action == Action::SessionNext,
@@ -224,8 +226,10 @@ pub(crate) fn act(state: &mut ViewState, action: Action) -> Vec<Effect> {
         }
         Action::WorkspaceNext | Action::WorkspacePrev => {
             let environment = state.hosts.environment_of(state.content.active()).clone();
+            let sessions: Vec<&crate::driven::Driven> = state.driven.of(&environment).collect();
             let next = nav::next_workspace(
                 tree::listed(state.hosts.work(&environment)),
+                &sessions,
                 state.content.active(),
                 state.content.place.as_ref(),
                 &state.content.last_shown,
@@ -429,7 +433,29 @@ pub(crate) fn open_row(
         return Vec::new();
     }
     let local = state.hosts.is_local(item.environment());
-    let opens = nav::opens(&item, view.narrowed(item.environment()), local);
+    let narrowed = view.narrowed(item.environment());
+    let opens = match nav::opens(&item, narrowed, local) {
+        // A worktree opens the first session working there, before a new one.
+        nav::Opens::Draft(worktree) if matches!(item.own(), Item::Worktree(..)) => {
+            let environment = item.environment();
+            let worktrees: Vec<PathBuf> = narrowed
+                .worktrees()
+                .map(|w| w.worktree.path.clone())
+                .collect();
+            let here: Vec<&crate::driven::Driven> = state
+                .driven
+                .in_worktree(environment, &worktree, &worktrees)
+                .collect();
+            match nav::nested(&here, |_| false).first() {
+                Some((first, _)) => nav::Opens::Shows(
+                    Tab::Driven(environment.clone(), first.summary.id.clone()),
+                    Some(Place::at(environment, worktree)),
+                ),
+                None => nav::Opens::Draft(worktree),
+            }
+        }
+        opens => opens,
+    };
     let toggles = unfolds || matches!(opens, nav::Opens::Fold);
     let content = &mut state.content;
     let show = |content: &mut super::ContentView, thing: Tab| match how {
@@ -472,7 +498,7 @@ pub(crate) fn open_row(
 /// which a key opens once it is unfolded, for a click has no other way to
 /// fold it; any other row opens in place and takes the keys.
 pub(crate) fn click_row(state: &mut ViewState, item: Item) -> Vec<Effect> {
-    if !nav::holds(&item) {
+    if !nav::holds(&item, &state.tree.folds) {
         return open_row(state, item, Some(Opening::Existing), true);
     }
     let view = &mut state.tree;

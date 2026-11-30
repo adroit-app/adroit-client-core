@@ -365,7 +365,7 @@ pub(crate) fn perform(
         Action::CursorCopy => {
             let copied = cur.as_ref().and_then(|item| {
                 let terminals = tree::terminals(state.hosts.work(item.environment()));
-                nav::copied(item, terminals)
+                nav::copied(item, terminals, &state.driven)
             });
             let (text, what) = match copied {
                 Some(nav::Copied::Path(p)) => (p.display().to_string(), "path"),

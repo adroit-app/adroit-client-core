@@ -5,12 +5,13 @@ use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use adroit_model::{CloneTarget, EnvironmentId, GitHubTyped, Session, Tree};
+use adroit_model::{CloneTarget, EnvironmentId, GitHubTyped, Tree};
 use adroit_protocol::{Offers, PickWork};
 
 use super::fuzzy::{Query, best};
 use crate::attention::{self, Changes};
 use crate::completion::Completions;
+use crate::driven::{Driven, DrivenView};
 
 /// One row of the list as drawn: the heading of the group it starts, what
 /// the query marks, where it is, and a badge beside it.
@@ -216,8 +217,11 @@ pub struct SessionOffer {
     pub environment: EnvironmentId,
     pub id: String,
     pub name: String,
-    /// The workspace, and the worktree when the sidebar shows one.
+    /// The workspace, and the worktree when the sidebar shows one; or the
+    /// folder of one in no worktree.
     pub place: String,
+    /// The worktree it works in, or else its folder.
+    pub worktree: PathBuf,
     /// The state as the sidebar shows it: a finished session the user has
     /// seen stands idle.
     pub state: &'static str,
@@ -261,42 +265,68 @@ impl Narrowing {
     }
 }
 
-/// Every session of `environment`, listed as `tree`, in the sidebar's
-/// order, each standing as `completions` and `changes` have it.
+/// Every session `driven` lists of `environment`, in the sidebar's order
+/// over the worktrees of `tree`, each under the session that started it,
+/// then those in no worktree; each standing as `completions` and `changes`
+/// have it.
 pub fn sessions(
     environment: &EnvironmentId,
     tree: &Tree,
+    driven: &DrivenView,
     completions: &Completions,
     changes: &Changes,
 ) -> Vec<SessionOffer> {
-    let offer = |s: &Session, place: String| SessionOffer {
+    let offer = |d: &Driven, place: String, worktree: PathBuf| SessionOffer {
         environment: environment.clone(),
-        id: s.id.clone(),
-        name: s.name.clone(),
+        id: d.summary.id.clone(),
+        name: d.title(),
         place,
-        state: completions.state(s).word(),
-        changed: changes.last(environment, &s.id),
+        worktree,
+        state: completions.state(&d.summary.id, &d.state()).word(),
+        changed: changes.last(environment, &d.summary.id),
     };
-    tree.workspaces
-        .iter()
-        .flat_map(|ws| {
-            ws.worktrees.iter().flat_map(move |w| {
-                let place = if ws.flat() {
-                    ws.name.clone()
-                } else {
-                    let label = w.worktree.branch.clone().unwrap_or_else(|| {
-                        w.worktree
-                            .path
-                            .file_name()
-                            .map(|f| f.to_string_lossy().into_owned())
-                            .unwrap_or_default()
-                    });
-                    format!("{} › {label}", ws.name)
-                };
-                w.sessions.iter().map(move |s| offer(s, place.clone()))
-            })
-        })
-        .collect()
+    let worktrees: Vec<PathBuf> = tree.worktrees().map(|w| w.worktree.path.clone()).collect();
+    let all: Vec<&Driven> = driven.of(environment).collect();
+    let in_place = |at: Option<&PathBuf>| -> Vec<&Driven> {
+        let here: Vec<&Driven> = all
+            .iter()
+            .copied()
+            .filter(|d| adroit_model::innermost(worktrees.iter(), Path::new(&d.summary.dir)) == at)
+            .collect();
+        crate::tree::nav::nested(&here, |_| false)
+            .into_iter()
+            .map(|(d, _)| d)
+            .collect()
+    };
+    let mut out = Vec::new();
+    for ws in &tree.workspaces {
+        for w in &ws.worktrees {
+            let place = if ws.flat() {
+                ws.name.clone()
+            } else {
+                let label = w.worktree.branch.clone().unwrap_or_else(|| {
+                    w.worktree
+                        .path
+                        .file_name()
+                        .map(|f| f.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                });
+                format!("{} › {label}", ws.name)
+            };
+            let path = &w.worktree.path;
+            out.extend(
+                in_place(Some(path))
+                    .into_iter()
+                    .map(|d| offer(d, place.clone(), path.clone())),
+            );
+        }
+    }
+    out.extend(
+        in_place(None)
+            .into_iter()
+            .map(|d| offer(d, d.summary.dir.clone(), PathBuf::from(&d.summary.dir))),
+    );
+    out
 }
 
 /// The best `cap` sessions for `query`, best first, each matched by its name

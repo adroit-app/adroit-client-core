@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use adroit_model::{Session, State, TerminalSession, Tree};
+use adroit_model::{State, TerminalSession, Tree};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Completions {
@@ -18,15 +18,22 @@ pub enum Viewed<'a> {
 }
 
 impl Completions {
-    pub fn updated(&self, tree: &Tree, shown: Option<Viewed>) -> Self {
-        let seen = tree
-            .sessions()
-            .filter(|(_, s)| s.state == State::Done)
-            .filter(|(_, s)| {
-                self.seen.contains(&s.id) || shown == Some(Viewed::Session(s.id.as_str()))
-            })
-            .map(|(_, s)| s.id.clone())
+    /// The completions seen, of `sessions`, each by its id and how it
+    /// stands, and of the terminals `tree` lists, `shown` being what the user
+    /// looks at now.
+    pub fn updated(
+        &self,
+        sessions: impl IntoIterator<Item = (String, State)>,
+        tree: &Tree,
+        shown: Option<Viewed>,
+    ) -> Self {
+        let seen = sessions
+            .into_iter()
+            .filter(|(_, state)| *state == State::Done)
+            .filter(|(id, _)| self.seen.contains(id) || shown == Some(Viewed::Session(id)))
+            .map(|(id, _)| id)
             .collect();
+
         let seen_terminals = tree
             .worktrees()
             .flat_map(|w| w.terminals.iter())
@@ -42,11 +49,13 @@ impl Completions {
         }
     }
 
-    pub fn state<'a>(&self, session: &'a Session) -> &'a State {
-        if session.state == State::Done && self.seen.contains(&session.id) {
+    /// How the session `id`, standing as `state`, stands as this window
+    /// marks it: a completion seen stands idle.
+    pub fn state<'a>(&self, id: &str, state: &'a State) -> &'a State {
+        if *state == State::Done && self.seen.contains(id) {
             &State::Idle
         } else {
-            &session.state
+            state
         }
     }
 
@@ -74,16 +83,20 @@ mod tests {
             .build()
     }
 
-    fn tree(session: &adroit_model::Session) -> adroit_model::Tree {
-        testing::tree().session(session.clone()).build()
+    fn listed(session: &adroit_model::Session) -> Vec<(String, State)> {
+        vec![(session.id.clone(), session.state.clone())]
+    }
+
+    fn none() -> adroit_model::Tree {
+        adroit_model::Tree::default()
     }
 
     #[test]
     fn an_unviewed_completion_keeps_its_check_for_either_agent() {
         for agent in Agent::ALL {
             let s = session(agent, State::Done);
-            let marks = Completions::default().updated(&tree(&s), None);
-            assert_eq!(marks.state(&s), &State::Done);
+            let marks = Completions::default().updated(listed(&s), &none(), None);
+            assert_eq!(marks.state(&s.id, &s.state), &State::Done);
         }
     }
 
@@ -91,10 +104,15 @@ mod tests {
     fn viewing_a_completion_clears_its_check_across_refreshes_and_tab_switches() {
         for agent in Agent::ALL {
             let s = session(agent, State::Done);
-            let marks = Completions::default().updated(&tree(&s), Some(Viewed::Session(&s.id)));
-            assert_eq!(marks.state(&s), &State::Idle);
-            let marks = marks.updated(&tree(&s), Some(Viewed::Session("another-session")));
-            assert_eq!(marks.state(&s), &State::Idle);
+            let marks =
+                Completions::default().updated(listed(&s), &none(), Some(Viewed::Session(&s.id)));
+            assert_eq!(marks.state(&s.id, &s.state), &State::Idle);
+            let marks = marks.updated(
+                listed(&s),
+                &none(),
+                Some(Viewed::Session("another-session")),
+            );
+            assert_eq!(marks.state(&s.id, &s.state), &State::Idle);
             assert_eq!(s.state, State::Done);
         }
     }
@@ -102,22 +120,24 @@ mod tests {
     #[test]
     fn a_new_turn_completed_out_of_view_gets_a_new_check() {
         let mut s = session(Agent::Claude, State::Done);
-        let marks = Completions::default().updated(&tree(&s), Some(Viewed::Session(&s.id)));
+        let marks =
+            Completions::default().updated(listed(&s), &none(), Some(Viewed::Session(&s.id)));
         s.state = State::Working;
-        let marks = marks.updated(&tree(&s), None);
-        assert_eq!(marks.state(&s), &State::Working);
+        let marks = marks.updated(listed(&s), &none(), None);
+        assert_eq!(marks.state(&s.id, &s.state), &State::Working);
         s.state = State::Done;
-        let marks = marks.updated(&tree(&s), None);
-        assert_eq!(marks.state(&s), &State::Done);
+        let marks = marks.updated(listed(&s), &none(), None);
+        assert_eq!(marks.state(&s.id, &s.state), &State::Done);
     }
 
     #[test]
     fn a_completion_already_on_screen_is_seen() {
         let mut s = session(Agent::Codex, State::Working);
-        let marks = Completions::default().updated(&tree(&s), Some(Viewed::Session(&s.id)));
+        let marks =
+            Completions::default().updated(listed(&s), &none(), Some(Viewed::Session(&s.id)));
         s.state = State::Done;
-        let marks = marks.updated(&tree(&s), Some(Viewed::Session(&s.id)));
-        assert_eq!(marks.state(&s), &State::Idle);
+        let marks = marks.updated(listed(&s), &none(), Some(Viewed::Session(&s.id)));
+        assert_eq!(marks.state(&s.id, &s.state), &State::Idle);
     }
 
     #[test]
@@ -129,8 +149,9 @@ mod tests {
             State::Failed,
         ] {
             let s = session(Agent::Claude, state.clone());
-            let marks = Completions::default().updated(&tree(&s), Some(Viewed::Session(&s.id)));
-            assert_eq!(marks.state(&s), &state);
+            let marks =
+                Completions::default().updated(listed(&s), &none(), Some(Viewed::Session(&s.id)));
+            assert_eq!(marks.state(&s.id, &s.state), &state);
         }
     }
 
@@ -139,8 +160,7 @@ mod tests {
             state,
             ..testing::shell(7, "/project")
         };
-        let anchor = session(Agent::Claude, State::Idle);
-        let tree = testing::tree().session(anchor).terminal(t.clone()).build();
+        let tree = testing::tree().terminal(t.clone()).build();
         assert!(tree.terminal(7).is_some());
         (t, tree)
     }
@@ -148,18 +168,18 @@ mod tests {
     #[test]
     fn a_terminal_s_finished_program_keeps_its_check_until_the_terminal_is_viewed() {
         let (t, tree) = terminal(Some(State::Done));
-        let marks = Completions::default().updated(&tree, None);
+        let marks = Completions::default().updated(Vec::new(), &tree, None);
         assert_eq!(marks.terminal_state(&t), Some(&State::Done));
-        let marks = marks.updated(&tree, Some(Viewed::Terminal(7)));
+        let marks = marks.updated(Vec::new(), &tree, Some(Viewed::Terminal(7)));
         assert_eq!(marks.terminal_state(&t), Some(&State::Idle));
-        let marks = marks.updated(&tree, None);
+        let marks = marks.updated(Vec::new(), &tree, None);
         assert_eq!(marks.terminal_state(&t), Some(&State::Idle));
     }
 
     #[test]
     fn a_terminal_whose_program_reports_nothing_has_no_state() {
         let (t, tree) = terminal(None);
-        let marks = Completions::default().updated(&tree, Some(Viewed::Terminal(7)));
+        let marks = Completions::default().updated(Vec::new(), &tree, Some(Viewed::Terminal(7)));
         assert_eq!(marks.terminal_state(&t), None);
     }
 
@@ -167,7 +187,8 @@ mod tests {
     fn viewing_a_terminal_does_not_clear_its_work_or_failure() {
         for state in [State::Working, State::Waiting(Wait::Input), State::Failed] {
             let (t, tree) = terminal(Some(state.clone()));
-            let marks = Completions::default().updated(&tree, Some(Viewed::Terminal(7)));
+            let marks =
+                Completions::default().updated(Vec::new(), &tree, Some(Viewed::Terminal(7)));
             assert_eq!(marks.terminal_state(&t), Some(&state));
         }
     }
@@ -175,8 +196,9 @@ mod tests {
     #[test]
     fn a_removed_session_does_not_leave_a_seen_completion_behind() {
         let s = session(Agent::Claude, State::Done);
-        let marks = Completions::default().updated(&tree(&s), Some(Viewed::Session(&s.id)));
-        let marks = marks.updated(&adroit_model::Tree::default(), None);
+        let marks =
+            Completions::default().updated(listed(&s), &none(), Some(Viewed::Session(&s.id)));
+        let marks = marks.updated(Vec::new(), &none(), None);
         assert_eq!(marks, Completions::default());
     }
 }

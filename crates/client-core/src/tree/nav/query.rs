@@ -1,19 +1,14 @@
 //! Plain questions about the tree: where a session is, whether it is still
 //! listed, the tree narrowed to a name, where a row works.
 
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
-use adroit_model::{Session, Tree};
+use adroit_model::Tree;
 
 use super::Item;
 use crate::picker::fuzzy::Query;
 use crate::tree::Place;
-
-/// Find a session by id, with the worktree it runs in.
-pub fn find<'a>(tree: &'a Tree, id: &str) -> Option<(&'a Path, &'a Session)> {
-    tree.find(id)
-        .map(|(_, wt, s)| (wt.worktree.path.as_path(), s))
-}
 
 /// Whether `name` is kept by the filter `text`, as [`narrowed`] keeps a
 /// session.
@@ -22,11 +17,12 @@ pub fn shown_by(text: &str, name: &str) -> bool {
     query.is_empty() || query.matches(name)
 }
 
-/// `tree` with only the sessions and terminals whose names match `text` as
-/// the pickers match, and the worktrees and workspaces that still hold one;
-/// a workspace or a worktree whose own name matches keeps everything beneath
-/// it. A `text` that asks nothing keeps everything.
-pub fn narrowed(tree: &Tree, text: &str) -> Tree {
+/// `tree` with only the terminals whose names match `text` as the pickers
+/// match, and the worktrees and workspaces that still hold one or are among
+/// `kept`, those where a session the filter keeps works; a workspace or a
+/// worktree whose own name matches keeps everything beneath it. A `text`
+/// that asks nothing keeps everything.
+pub fn narrowed(tree: &Tree, text: &str, kept: &HashSet<PathBuf>) -> Tree {
     let query = Query::new(text);
     if query.is_empty() {
         return tree.clone();
@@ -44,10 +40,9 @@ pub fn narrowed(tree: &Tree, text: &str) -> Tree {
                     .file_name()
                     .is_some_and(|f| named(&f.to_string_lossy()));
             if !own {
-                w.sessions.retain(|s| named(&s.name));
                 w.terminals.retain(|s| named(&s.name));
             }
-            own || !w.sessions.is_empty() || !w.terminals.is_empty()
+            own || !w.terminals.is_empty() || kept.contains(&w.worktree.path)
         });
     }
     out.workspaces
@@ -61,14 +56,13 @@ pub fn narrowed(tree: &Tree, text: &str) -> Tree {
 pub fn place_of(tree: &Tree, item: &Item) -> Option<Place> {
     let at = |worktree: &Path| Place::at(item.environment(), worktree);
     match item {
-        Item::Waiting(_, id) => find(tree, id).map(|(p, _)| at(p)),
         Item::Terminal(_, id) => tree.terminal(*id).map(|(_, _, s)| at(&s.cwd)),
         Item::Worktree(_, path)
         | Item::Heading(_, path, _)
         | Item::Driven(_, path, _)
         | Item::File { worktree: path, .. } => Some(at(path)),
         Item::Gathered(own) => place_of(tree, own),
-        Item::Environment(_) => None,
+        Item::Environment(_) | Item::Waiting(..) => None,
         // Not the root itself: a bare repository, a submodule or a separate
         // git directory is named by its git directory.
         Item::Workspace(_, root)

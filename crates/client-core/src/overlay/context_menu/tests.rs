@@ -49,7 +49,7 @@ fn a_menu_draws_going_starting_and_ending_apart() {
     assert_eq!(
         grouped(Target::Row(driven_row()), Some(&s)),
         [
-            [&OPENS[..], &[Action::SessionRename]].concat(),
+            [&OPENS[..], &[Action::SessionRename, Action::CursorCopy]].concat(),
             vec![Action::SessionNew, Action::ShellOpen, Action::NeovimOpen],
             vec![Action::CursorClose, Action::SessionStop],
         ]
@@ -89,7 +89,7 @@ fn actions(target: Target, s: Option<&Driven>) -> Vec<Action> {
 }
 
 #[test]
-fn a_session_the_server_drives_can_be_opened_renamed_started_beside_and_ended_from_its_row_or_the_inbox()
+fn a_session_the_server_drives_can_be_opened_renamed_copied_started_beside_and_ended_from_its_row_or_the_inbox()
  {
     let s = session();
     for row in [driven_row(), Item::Waiting(here(), "a".into())] {
@@ -99,6 +99,7 @@ fn a_session_the_server_drives_can_be_opened_renamed_started_beside_and_ended_fr
                 &OPENS[..],
                 &[
                     Action::SessionRename,
+                    Action::CursorCopy,
                     Action::SessionNew,
                     Action::ShellOpen,
                     Action::NeovimOpen,

@@ -211,11 +211,7 @@ pub struct SessionTree {
 impl SessionTree {
     /// The row of `session`, its tree `folded` or not, none while its agent
     /// has recorded no tree.
-    pub fn of(
-        session: &adroit_model::Session,
-        timeline: &Timeline,
-        folded: bool,
-    ) -> Option<SessionTree> {
+    pub fn of(session: &super::Known, timeline: &Timeline, folded: bool) -> Option<SessionTree> {
         let newest = timeline.trees().pop()?;
         Some(SessionTree {
             // No address, path or session name starts with a NUL.
