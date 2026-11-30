@@ -1,7 +1,7 @@
 use super::*;
-use crate::testing::here;
+use crate::testing::{driven, drives, here};
 
-fn grouped(target: Target, s: Option<&Session>) -> Vec<Vec<Action>> {
+fn grouped(target: Target, s: Option<&Driven>) -> Vec<Vec<Action>> {
     groups(&target, s, &here(), Reach::Here)
         .into_iter()
         .map(|g| g.into_iter().map(|(a, _)| a).collect())
@@ -14,10 +14,10 @@ fn every_entry_of_every_menu_shows_an_icon_and_has_a_row_in_the_table() {
     let targets = [
         Target::Row(Item::Workspace(here(), "/api".into())),
         Target::Row(Item::Worktree(here(), "/api".into())),
-        Target::Row(Item::Session(here(), "a".into())),
+        Target::Row(driven_row()),
         Target::Row(Item::Waiting(here(), "a".into())),
         Target::Row(Item::Terminal(here(), 1)),
-        Target::Tab(Tab::Session(here(), "a".into())),
+        Target::Tab(Tab::Driven(here(), "a".into())),
         Target::Tab(Tab::Terminal(here(), 1)),
         Target::Link { at: 0, file: true },
     ];
@@ -47,9 +47,9 @@ fn a_link_of_the_overview_is_opened_or_copied_and_a_file_revealed_too() {
 fn a_menu_draws_going_starting_and_ending_apart() {
     let s = session();
     assert_eq!(
-        grouped(Target::Row(Item::Session(here(), "a".into())), Some(&s)),
+        grouped(Target::Row(driven_row()), Some(&s)),
         [
-            [&OPENS[..], &[Action::SessionRename, Action::CursorCopy]].concat(),
+            [&OPENS[..], &[Action::SessionRename]].concat(),
             vec![Action::SessionNew, Action::ShellOpen, Action::NeovimOpen],
             vec![Action::CursorClose, Action::SessionStop],
         ]
@@ -70,11 +70,18 @@ const OPENS: [Action; 4] = [
     Action::CursorTab,
 ];
 
-fn session() -> Session {
-    adroit_model::testing::session("a").build()
+/// The session `a` the server drives, as the window holds it.
+fn session() -> Driven {
+    let mut state = crate::state::ViewState::default();
+    crate::update::step(&mut state, drives([driven("a")]));
+    state.driven.get(&here(), "a").cloned().unwrap()
 }
 
-fn actions(target: Target, s: Option<&Session>) -> Vec<Action> {
+fn driven_row() -> Item {
+    Item::Driven(here(), "/r/a".into(), "a".into())
+}
+
+fn actions(target: Target, s: Option<&Driven>) -> Vec<Action> {
     entries(&target, s, &here(), Reach::Here)
         .into_iter()
         .map(|(a, _)| a)
@@ -82,24 +89,34 @@ fn actions(target: Target, s: Option<&Session>) -> Vec<Action> {
 }
 
 #[test]
-fn a_session_adroit_runs_can_be_opened_renamed_started_beside_and_ended() {
+fn a_session_the_server_drives_can_be_opened_renamed_started_beside_and_ended_from_its_row_or_the_inbox()
+ {
     let s = session();
-    assert_eq!(
-        actions(Target::Row(Item::Session(here(), "a".into())), Some(&s)),
-        [
-            &OPENS[..],
-            &[
-                Action::SessionRename,
-                Action::CursorCopy,
-                Action::SessionNew,
-                Action::ShellOpen,
-                Action::NeovimOpen,
-                Action::CursorClose,
-                Action::SessionStop,
-            ],
-        ]
-        .concat()
-    );
+    for row in [driven_row(), Item::Waiting(here(), "a".into())] {
+        assert_eq!(
+            actions(Target::Row(row.clone()), Some(&s)),
+            [
+                &OPENS[..],
+                &[
+                    Action::SessionRename,
+                    Action::SessionNew,
+                    Action::ShellOpen,
+                    Action::NeovimOpen,
+                    Action::CursorClose,
+                    Action::SessionStop,
+                ],
+            ]
+            .concat(),
+            "{row:?}"
+        );
+    }
+}
+
+#[test]
+fn a_session_row_not_listed_offers_neither_renaming_nor_ending() {
+    let got = actions(Target::Row(driven_row()), None);
+    assert!(!got.contains(&Action::SessionRename));
+    assert!(!got.contains(&Action::SessionStop));
 }
 
 #[test]
@@ -238,7 +255,7 @@ fn a_heading_folds_and_has_nothing_to_copy() {
 fn closing_a_tab_and_stopping_its_agent_or_terminal_are_distinct_actions() {
     let s = session();
     assert_eq!(
-        actions(Target::Tab(Tab::Session(here(), "a".into())), Some(&s)),
+        actions(Target::Tab(Tab::Driven(here(), "a".into())), Some(&s)),
         [Action::TabClose, Action::SessionRename, Action::SessionStop]
     );
     assert_eq!(

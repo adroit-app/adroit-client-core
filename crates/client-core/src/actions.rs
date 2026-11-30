@@ -129,7 +129,6 @@ pub enum Action {
     PromptWrite,
     PromptSend,
     PromptImages,
-    PromptTakeSuggestion,
     HistoryPrev,
     HistoryNext,
     SettingsOpen,
@@ -400,10 +399,10 @@ pub static ACTIONS: &[ActionSpec] = &[
         .bar("Open in Agent's TUI", Icon::Terminal),
     S::new(A::SessionInterrupt, "session.interrupt", "interrupt the turn of the session shown, one Adroit draws from its events")
         .bar("Interrupt Turn", Icon::CircleDot),
-    S::new(A::SessionStop, "session.stop", "end a session Adroit runs after asking; Claude Code keeps its conversation, for `/resume` in a session started later; on a terminal's row, end that terminal")
+    S::new(A::SessionStop, "session.stop", "end a session after asking; its agent keeps its conversation, for `session.resume` to go on with later; on a session whose driver ended, forget it after asking; on a terminal's row, end that terminal")
         .bar("End…", Icon::PlayerStop)
         .row("End…", End),
-    S::new(A::SessionRename, "session.rename", "edit the name of a session Adroit runs in place; the tree shows it, and the session is sent Claude Code's `/rename` so its own interface says it too")
+    S::new(A::SessionRename, "session.rename", "edit the name of a session in place; the tree shows it, and its server calls it so from then on")
         .bar("Rename…", Icon::Pencil)
         .row("Rename…", Go),
     S::new(A::SessionProfileNext, "session.profile_next", "while a session not started yet is shown, switch the profile it is to start from to the next one ([details](sessions.md#agents))")
@@ -469,7 +468,6 @@ pub static ACTIONS: &[ActionSpec] = &[
     S::new(A::PromptWrite, "prompt.write", "give the prompt the keys, and the key pressed with them").says("Write in the prompt"),
     S::new(A::PromptSend, "prompt.send", "send what the prompt holds").bar("Send Prompt", Icon::Send),
     S::new(A::PromptImages, "prompt.images", "select an attached image").bar("Select Attached Image", Icon::Photo),
-    S::new(A::PromptTakeSuggestion, "prompt.take_suggestion", "on an empty prompt, send the key pressed to the session and then bring the session's input into the prompt, so a prompt Claude Code suggests is taken to edit; an agent whose input cannot be taken back gets the key alone. On a prompt holding text or images, the key, Tab when none, is typed into Neovim").says("Take the suggested prompt"),
     S::new(A::HistoryPrev, "prompt.history_prev", "put the prompt sent before the one shown in the prompt, to change and send again: those Claude Code recalls with its Up arrow where the focused window's session works").says("Previous prompt"),
     S::new(A::HistoryNext, "prompt.history_next", "put the prompt sent after the one shown in the prompt, as `prompt.history_prev` does").says("Next prompt"),
     S::new(A::SettingsOpen, "settings.open", "open the Settings window, on the environment of the row selected in the tree or else of the tab shown")
@@ -766,7 +764,6 @@ mod tests {
             PromptWrite,
             PromptSend,
             PromptImages,
-            PromptTakeSuggestion,
             HistoryPrev,
             HistoryNext,
             SettingsOpen,

@@ -1,11 +1,10 @@
 //! The prompt as the window holds it: what is kept aside for the tabs not
-//! shown, where Tab pressed there goes, and stepping through the prompts
-//! sent before, which the work host reads.
+//! shown, and stepping through the prompts sent before, which the work host
+//! reads.
 
 pub mod drafts;
 pub mod images;
 pub mod send;
-pub mod tab;
 #[cfg(test)]
 mod tests;
 
@@ -95,10 +94,10 @@ struct Recall {
 /// runs in, or its draft's worktree.
 fn project(state: &ViewState, tab: Option<&Tab>) -> Option<PathBuf> {
     match tab {
-        Some(Tab::Session(environment, id)) => state
-            .hosts
-            .session(environment, id)
-            .map(|(_, s)| PathBuf::from(&s.cwd)),
+        Some(Tab::Driven(environment, id)) => state
+            .driven
+            .get(environment, id)
+            .map(|d| PathBuf::from(&d.summary.dir)),
         Some(Tab::Draft { worktree, .. }) => Some(worktree.clone()),
         _ => None,
     }
@@ -171,7 +170,6 @@ pub(crate) fn update(state: &mut ViewState, msg: Msg) -> Vec<Effect> {
         Msg::PromptTaken(taken) => send::taken(state, *taken),
         Msg::PromptWent(ok) => send::sent(state, ok),
         Msg::PromptRetained => send::retained(state),
-        Msg::ComposeLapsed(asked) => send::lapsed(state, asked),
         Msg::ImageSelect(path) => {
             let effects = step(state, Msg::Focus(Area::Prompt));
             state.prompt.selected = path;
@@ -282,23 +280,23 @@ pub(crate) fn offer(state: &mut ViewState) -> Vec<Effect> {
 /// None for a shell or a viewer.
 pub(crate) fn commands_sight(state: &ViewState) -> Option<CommandsSight> {
     let tab = state.content.active();
-    let tree = tree::listed(state.hosts.work(state.hosts.environment_of(tab)));
-    let dir = commands_dir(tree, tab, state.content.place.as_ref())?;
+    let dir = commands_dir(tab, state.content.place.as_ref())?;
     let agent = crate::content::agent_of(state, tab);
     let home = crate::content::home_of(state, tab);
     Some(CommandsSight { agent, home, dir })
 }
 
 /// The prompt's Neovim is offered after `/` what the host read for what is
-/// shown, each time it changes; what was offered stays until the host has
-/// read for something newly shown.
+/// shown, or the commands a session the server drives says it takes, each
+/// time they change; what was offered stays until the host has read for
+/// something newly shown.
 pub(crate) fn offer_commands(state: &mut ViewState) -> Vec<Effect> {
     if !state.console.prompt_runs {
         state.prompt.commands = None;
         return Vec::new();
     }
     let now = match commands_sight(state) {
-        None => Some(Vec::new()),
+        None => Some(driven_commands(state)),
         Some(sight) => state
             .hosts
             .work(&crate::content::shown_environment(state))
@@ -313,4 +311,27 @@ pub(crate) fn offer_commands(state: &mut ViewState) -> Vec<Effect> {
         }
         _ => Vec::new(),
     }
+}
+
+/// The commands the session the focused window shows says it takes, as
+/// its server drives it; none for anything else.
+fn driven_commands(state: &ViewState) -> Vec<Command> {
+    let Some(Tab::Driven(environment, id)) = state.content.active() else {
+        return Vec::new();
+    };
+    state
+        .driven
+        .get(environment, id)
+        .map(|d| {
+            d.conversation
+                .commands
+                .iter()
+                .map(|name| Command {
+                    name: name.trim_start_matches('/').to_string(),
+                    description: String::new(),
+                    argument_hint: String::new(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }

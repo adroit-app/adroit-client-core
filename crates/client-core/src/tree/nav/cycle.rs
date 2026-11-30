@@ -66,7 +66,7 @@ pub fn next_session(
     }
     let n = all.len();
     let at = match shown {
-        Some(Tab::Session(_, id)) => all.iter().position(|(_, s)| &s.id == id),
+        Some(Tab::Driven(_, id)) => all.iter().position(|(_, s)| &s.id == id),
         _ => None,
     };
     let i = match at {
@@ -97,7 +97,7 @@ pub fn next_workspace(
     let all = &tree.workspaces;
     let n = all.len();
     let session = match shown {
-        Some(Tab::Session(_, id)) => tree.find(id).map(|(ws, _, _)| ws.root.clone()),
+        Some(Tab::Driven(_, id)) => tree.find(id).map(|(ws, _, _)| ws.root.clone()),
         _ => None,
     };
     let at = session

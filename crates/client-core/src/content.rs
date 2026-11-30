@@ -12,22 +12,23 @@ mod naming;
 mod tab;
 mod windows;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use adroit_model::profile::{AgentProfile, ProfileId};
-use adroit_model::{Agent, EnvironmentId, TerminalProgram, Tree};
+use adroit_model::{Agent, EnvironmentId, TerminalProgram};
 use adroit_protocol::{Seq, WorkSnapshot};
 
 use crate::chrome::panels::layout::Layout;
+use crate::driven::{Driven, DrivenView};
 use crate::effect::Effect;
 use crate::tree::Place;
 
 pub(crate) use editing::*;
 pub use focus::*;
 pub use layout::*;
-pub(crate) use listing::{listed, tell_live};
-pub use listing::{newly_waiting, waits_to_come_back};
+pub(crate) use listing::listed;
+pub use listing::waits_to_come_back;
 pub use moving::*;
 pub use naming::*;
 pub use tab::*;
@@ -61,17 +62,8 @@ pub struct ContentView {
     /// Whether the first listing was looked at, and so whether what is shown
     /// is kept for the next run and what starts waiting is told of.
     pub restored: bool,
-    /// Each environment's tree as last looked at, against which its next
-    /// listing is.
-    looked_at: BTreeMap<EnvironmentId, Tree>,
-    /// What each environment's listing was last looked at with.
-    looked: BTreeMap<EnvironmentId, (Seq, BTreeSet<String>)>,
-    /// The names of the sessions shown that their listing no longer lists
-    /// but that stay live here, to say they ended once they stop being live.
-    unlisted: BTreeMap<(EnvironmentId, String), String>,
-    /// The sessions shown live here, or being attached to: one started a
-    /// moment ago may not be listed yet.
-    live: BTreeSet<(EnvironmentId, String)>,
+    /// The work each environment's listing was last looked at in.
+    looked: BTreeMap<EnvironmentId, Seq>,
     /// What the content kept was last made to say.
     kept: Option<Kept<String>>,
     /// The tab the place last followed.
@@ -97,10 +89,7 @@ impl Default for ContentView {
             spot: Spot::SIDEBAR,
             restore: None,
             restored: false,
-            looked_at: BTreeMap::new(),
             looked: BTreeMap::new(),
-            unlisted: BTreeMap::new(),
-            live: BTreeSet::new(),
             kept: None,
             placed_for: None,
             settled_for: None,
@@ -123,16 +112,14 @@ impl Drafts {
     /// session's own, else that of the profile it would start from.
     pub fn agent_of(
         &self,
-        tree: &Tree,
+        driven: &DrivenView,
         tab: Option<&Tab>,
         settings: &crate::settings::Settings,
     ) -> Agent {
-        if let Some(Tab::Session(_, id)) = tab
-            && let Some((_, session)) = crate::tree::nav::find(tree, id)
-        {
-            return session.agent;
+        if let Some(agent) = shown_driven(driven, tab).and_then(Driven::agent) {
+            return agent;
         }
-        let profile = self.profile_of(tree, tab, settings);
+        let profile = self.profile_of(driven, tab, settings);
         settings
             .find_profile(&profile)
             .map_or_else(|| settings.default_agent(), |p| p.agent())
@@ -144,14 +131,12 @@ impl Drafts {
     /// else the default profile.
     pub fn profile_of(
         &self,
-        tree: &Tree,
+        driven: &DrivenView,
         tab: Option<&Tab>,
         settings: &crate::settings::Settings,
     ) -> ProfileId {
-        if let Some(Tab::Session(_, id)) = tab
-            && let Some((_, session)) = crate::tree::nav::find(tree, id)
-        {
-            return session.profile.clone();
+        if let Some(profile) = shown_driven(driven, tab).and_then(Driven::profile) {
+            return profile;
         }
         let chosen = match tab {
             Some(draft @ Tab::Draft { .. }) => self.options.get(draft),
@@ -161,6 +146,14 @@ impl Drafts {
         .and_then(|options| options.profile.clone())
         .or_else(|| self.last_profile.clone());
         draft::profile_for(settings, chosen.as_ref())
+    }
+}
+
+/// The session the server drives that `tab` shows, if it is one.
+fn shown_driven<'a>(driven: &'a DrivenView, tab: Option<&Tab>) -> Option<&'a Driven> {
+    match tab {
+        Some(Tab::Driven(environment, id)) => driven.get(environment, id),
+        _ => None,
     }
 }
 
@@ -192,32 +185,24 @@ pub fn focused_environment(state: &crate::state::ViewState) -> EnvironmentId {
 
 /// The agent the prompt of `tab` goes to; see [`Drafts::agent_of`].
 pub fn agent_of(state: &crate::state::ViewState, tab: Option<&Tab>) -> Agent {
-    let tree = crate::tree::listed(state.hosts.work(state.hosts.environment_of(tab)));
     state
         .content
         .drafts
-        .agent_of(tree, tab, &state.config.settings)
+        .agent_of(&state.driven, tab, &state.config.settings)
 }
 
 /// The profile the prompt of `tab` goes to; see [`Drafts::profile_of`].
 pub fn profile_of(state: &crate::state::ViewState, tab: Option<&Tab>) -> ProfileId {
-    let tree = crate::tree::listed(state.hosts.work(state.hosts.environment_of(tab)));
     state
         .content
         .drafts
-        .profile_of(tree, tab, &state.config.settings)
+        .profile_of(&state.driven, tab, &state.config.settings)
 }
 
 /// The folder of the login the prompt of `tab` goes to, none for its agent's
-/// own environment: a session's own, else the one the profile it would start
-/// from runs in.
+/// own environment: the one the profile it runs under, or would start from,
+/// runs in.
 pub fn home_of(state: &crate::state::ViewState, tab: Option<&Tab>) -> Option<std::path::PathBuf> {
-    let tree = crate::tree::listed(state.hosts.work(state.hosts.environment_of(tab)));
-    if let Some(Tab::Session(_, id)) = tab
-        && let Some((_, session)) = crate::tree::nav::find(tree, id)
-    {
-        return session.home.clone();
-    }
     state
         .config
         .settings
@@ -405,9 +390,6 @@ pub(crate) fn close_showing(
 pub(crate) fn forget_environment(view: &mut ContentView, environment: &EnvironmentId) {
     close_showing(view, |t| t.environment() == environment, None);
     view.looked.remove(environment);
-    view.looked_at.remove(environment);
-    view.unlisted.retain(|(e, _), _| e != environment);
-    view.live.retain(|(e, _)| e != environment);
     if view
         .place
         .as_ref()
@@ -437,7 +419,7 @@ pub(crate) fn shell_closed(
             .filter(|s| s.id != id && s.cwd == p.worktree)
             .map(|s| s.id)
             .collect();
-        crate::tree::nav::tab_after_closing(environment, crate::tree::listed(work), p, &left)
+        crate::tree::nav::tab_after_closing(environment, &left)
     });
     if close_showing(view, |t| *t == shell, next) {
         return vec![Effect::PromptClose(view.active().cloned())];
@@ -569,7 +551,11 @@ pub(crate) fn choose_options(
 
 /// The worktree in the middle follows what the focused window shows, however
 /// the focus came to it.
-pub(crate) fn follow_place(view: &mut ContentView, work: Option<&WorkSnapshot>) {
+pub(crate) fn follow_place(
+    view: &mut ContentView,
+    driven: &DrivenView,
+    work: Option<&WorkSnapshot>,
+) {
     let now = view.active().cloned();
     if now == view.placed_for {
         return;
@@ -578,24 +564,49 @@ pub(crate) fn follow_place(view: &mut ContentView, work: Option<&WorkSnapshot>) 
     let Some(now) = now else {
         return;
     };
-    let at = crate::tree::place_of_tab(
-        crate::tree::listed(work),
-        crate::tree::terminals(work),
-        &now,
-    );
+    let tree = crate::tree::listed(work);
+    let at = match &now {
+        Tab::Driven(environment, id) => driven
+            .get(environment, id)
+            .map(|shown| place_of_driven(tree, environment, shown)),
+        _ => crate::tree::place_of_tab(tree, crate::tree::terminals(work), &now),
+    };
     if at.is_some() && view.place != at {
         view.place = at;
     }
 }
 
+/// Where the session `shown` of `environment` the server drives works: the
+/// innermost worktree of `tree` its folder is in, or else its folder.
+pub(crate) fn place_of_driven(
+    tree: &adroit_model::Tree,
+    environment: &EnvironmentId,
+    shown: &Driven,
+) -> crate::tree::Place {
+    let dir = PathBuf::from(&shown.summary.dir);
+    let worktree = adroit_model::innermost(tree.worktrees().map(|w| &w.worktree.path), &dir)
+        .cloned()
+        .unwrap_or(dir);
+    crate::tree::Place::at(environment, worktree)
+}
+
 /// The session shown is remembered as its workspace's last.
-pub(crate) fn remember_shown(view: &mut ContentView, work: Option<&WorkSnapshot>) {
-    let Some(Tab::Session(_, id)) = view.active() else {
+pub(crate) fn remember_shown(
+    view: &mut ContentView,
+    driven: &DrivenView,
+    work: Option<&WorkSnapshot>,
+) {
+    let Some(Tab::Driven(environment, id)) = view.active() else {
         return;
     };
-    let Some(root) = crate::tree::listed(work)
-        .find(id)
-        .map(|(ws, _, _)| ws.root.clone())
+    let Some(shown) = driven.get(environment, id) else {
+        return;
+    };
+    let tree = crate::tree::listed(work);
+    let dir = std::path::Path::new(&shown.summary.dir);
+    let Some(root) = adroit_model::innermost(tree.worktrees().map(|w| &w.worktree.path), dir)
+        .and_then(|worktree| tree.workspace_of(worktree))
+        .map(|ws| ws.root.clone())
     else {
         return;
     };

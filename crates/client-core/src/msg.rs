@@ -1,7 +1,7 @@
 //! What can happen to the window: what the user does, what the window is
 //! told, and what the work host says.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use adroit_model::{Agent, EnvironmentId, Key, TerminalSession};
@@ -132,15 +132,6 @@ pub enum Msg {
     // The work.
     /// List the sessions again now, looking afresh at where they run.
     Relist,
-    /// When the user last typed into each session of `environment` shown,
-    /// by its terminal.
-    Typed {
-        environment: EnvironmentId,
-        inputs: BTreeMap<u128, u64>,
-        /// How many milliseconds ago they sent what they wrote to each they
-        /// did since the window last said so.
-        entered: BTreeMap<u128, u64>,
-    },
     /// The window started this terminal in `environment`.
     TerminalOpened {
         environment: EnvironmentId,
@@ -213,11 +204,6 @@ pub enum Msg {
     TabShow(usize),
     /// A menu was opened on the tab of a window showing this.
     TabReveal(Tab),
-    /// `from` shows as `to` from now on, as a draft does once it starts.
-    Replace {
-        from: Tab,
-        to: Tab,
-    },
     /// The shell by this id of `environment` closed.
     ShellClosed {
         environment: EnvironmentId,
@@ -274,9 +260,6 @@ pub enum Msg {
         tab: Option<Tab>,
         options: DraftOptions,
     },
-    /// The sessions shown live here, or being attached to, each by its
-    /// environment and its id.
-    PanesLive(BTreeSet<(EnvironmentId, String)>),
 
     // The tree.
     /// Select this row, or none.
@@ -297,8 +280,6 @@ pub enum Msg {
     TreeEveryWorktree,
 
     // The details panel.
-    /// What the window tells the details panel that the tree does not.
-    DetailsShown(Box<details::Told>),
     /// The tab at this place, from 0, was chosen.
     DetailsTab(usize),
     /// The tab this far along was asked for.
@@ -369,11 +350,6 @@ pub enum Msg {
         mime: String,
         data: String,
     },
-    /// A key went to the session shown as it is.
-    ConsoleTyped,
-    /// The input of the session this tab shows may hold text: a pane just
-    /// attached to it, or a key may have typed there.
-    InputMayHold(Tab),
     /// A sequence of keys begun is given up, as a menu bar entry runs.
     SequenceDropped,
     /// The next key goes to the session as it is.
@@ -387,17 +363,6 @@ pub enum Msg {
     ReaderQuit,
     /// The prompt's Neovim runs, or quit.
     PromptRuns(bool),
-    /// The window answers the editor's requests, and so is handed a
-    /// session's input.
-    EditorAnswers,
-    /// Ask the session shown for its input, if it may hold text.
-    AskInput,
-    /// The session in this tab was asked for its input.
-    InputAsked(Tab),
-    /// The request for a session's input numbered so lapsed.
-    PullLapsed(u64),
-    /// The session's input was taken, or the request declined.
-    InputTaken,
 
     // The prompt.
     /// Step back through the prompts `agent` kept as sent where the shown
@@ -406,9 +371,6 @@ pub enum Msg {
         back: bool,
         agent: Agent,
     },
-    /// A `/` was typed in the prompt: the commands it offers are asked for
-    /// again if they are old.
-    CommandsWanted,
     /// Neovim's mode, as the class the footer draws it with and its word.
     PromptMode(&'static str, &'static str),
     /// What is written is a shell line for the session, or no longer.
@@ -431,8 +393,6 @@ pub enum Msg {
     PromptWent(bool),
     /// A send ended while its original text stayed in the prompt.
     PromptRetained,
-    /// The host has been asked long enough to compose the prompt numbered so.
-    ComposeLapsed(u64),
 
     // The overlays.
     /// A key while something drawn over the window holds the keys.

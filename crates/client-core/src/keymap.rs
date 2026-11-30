@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use adroit_model::{Agent, Key};
+use adroit_model::Key;
 
 use crate::actions::Action;
 
@@ -42,7 +42,8 @@ pub enum Context {
     Global,
     Tree,
     Details,
-    /// The console while it shows a session.
+    /// The console while it shows nothing of its own: a new session, or
+    /// nothing open.
     Console,
     /// The console while it shows a session Adroit draws from its events,
     /// before the motions over its conversation.
@@ -62,13 +63,10 @@ pub enum Context {
     /// Files and directories: the tree's, with a file or a directory
     /// selected, before its own bindings, and the picker's.
     Filer,
-    /// The console while it shows a session of this agent, live or read,
-    /// before the console's own bindings.
-    Agent(Agent),
 }
 
 impl Context {
-    pub const ALL: [Context; 16] = [
+    pub const ALL: [Context; 12] = [
         Context::Global,
         Context::Tree,
         Context::Filer,
@@ -81,10 +79,6 @@ impl Context {
         Context::Lightbox,
         Context::Overlay,
         Context::Confirm,
-        Context::Agent(Agent::Claude),
-        Context::Agent(Agent::Codex),
-        Context::Agent(Agent::Pi),
-        Context::Agent(Agent::OpenCode),
     ];
 
     pub fn name(self) -> &'static str {
@@ -101,10 +95,6 @@ impl Context {
             Context::Overlay => "overlay",
             Context::Confirm => "confirm",
             Context::Filer => "filer",
-            Context::Agent(Agent::Claude) => "console.claude",
-            Context::Agent(Agent::Codex) => "console.codex",
-            Context::Agent(Agent::Pi) => "console.pi",
-            Context::Agent(Agent::OpenCode) => "console.opencode",
         }
     }
     /// What the Settings window heads the area's bindings with.
@@ -122,10 +112,6 @@ impl Context {
             Context::Overlay => "Over the window",
             Context::Confirm => "Question",
             Context::Filer => "Files",
-            Context::Agent(Agent::Claude) => "Console of Claude Code",
-            Context::Agent(Agent::Codex) => "Console of Codex",
-            Context::Agent(Agent::Pi) => "Console of Pi",
-            Context::Agent(Agent::OpenCode) => "Console of OpenCode",
         }
     }
 
@@ -135,7 +121,7 @@ impl Context {
             Context::Global => "Everywhere, after the area's own bindings.",
             Context::Tree => "The tree of workspaces, their files and what runs in them.",
             Context::Details => "The panel on the right.",
-            Context::Console => "The console while it shows a session.",
+            Context::Console => "The console while it shows a new session, or nothing.",
             Context::Conversation => {
                 "The console while it shows a session Adroit draws from its events, before the motions over its conversation."
             }
@@ -152,15 +138,12 @@ impl Context {
             Context::Filer => {
                 "The tree's files and directories, before the tree's bindings, and the picker's directories."
             }
-            Context::Agent(_) => {
-                "The console while it shows a session of this agent, live or read, before the console's bindings."
-            }
         }
     }
 }
 
 /// The tables of keys in `table`, each by its area's name: one nested in
-/// another, as `[console.claude]` is in `[console]`, named by both.
+/// another, as `[a.b]` is in `[a]`, named by both.
 fn areas(table: toml::Table) -> Result<Vec<(String, toml::Table)>, Error> {
     fn walk(name: String, table: toml::Table, out: &mut Vec<(String, toml::Table)>) {
         let mut keys = toml::Table::new();

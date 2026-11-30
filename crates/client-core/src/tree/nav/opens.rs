@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use adroit_model::{TerminalSession, Tree};
 
-use super::{Folds, Item, find, place_of, sessions_in};
+use super::{Folds, Item, place_of};
 use crate::content::Tab;
 use crate::tree::Place;
 
@@ -35,7 +35,7 @@ pub fn unfolds(item: &Item, folds: &Folds) -> bool {
 }
 
 /// What opening `item` shows: a file by its kind, in its viewer or in the
-/// editor; a worktree its first session, or else a new one. A pull request
+/// editor; a worktree a new session. A pull request
 /// or an issue shows in a tab of its own, in its repository's checkout. A
 /// file of an environment not `local`, which the window's viewers cannot
 /// read, opens in the editor when it is text and nowhere when it is not.
@@ -72,8 +72,8 @@ pub fn opens(item: &Item, tree: &Tree, local: bool) -> Opens {
                 Opens::Unavailable
             }
         }
-        Item::Waiting(environment, id) | Item::Session(environment, id) => Opens::Shows(
-            Tab::Session(environment.clone(), id.clone()),
+        Item::Waiting(environment, id) => Opens::Shows(
+            Tab::Driven(environment.clone(), id.clone()),
             place_of(tree, item),
         ),
         Item::Driven(environment, worktree, id) => Opens::Shows(
@@ -85,13 +85,7 @@ pub fn opens(item: &Item, tree: &Tree, local: bool) -> Opens {
             place_of(tree, item),
         ),
         Item::Gathered(own) => opens(own, tree, local),
-        Item::Worktree(environment, path) => {
-            let p = Place::at(environment, path.clone());
-            match sessions_in(tree, &p).first() {
-                Some(s) => Opens::Shows(Tab::Session(environment.clone(), s.id.clone()), Some(p)),
-                None => Opens::Draft(path.clone()),
-            }
-        }
+        Item::Worktree(_, path) => Opens::Draft(path.clone()),
     }
 }
 
@@ -110,8 +104,8 @@ fn editing<'a>(
 pub fn stands_for(item: &Item, terminals: &[TerminalSession]) -> Vec<Tab> {
     match item {
         Item::Gathered(own) => stands_for(own, terminals),
-        Item::Waiting(environment, id) | Item::Session(environment, id) => {
-            vec![Tab::Session(environment.clone(), id.clone())]
+        Item::Waiting(environment, id) | Item::Driven(environment, _, id) => {
+            vec![Tab::Driven(environment.clone(), id.clone())]
         }
         Item::Terminal(environment, id) => vec![Tab::Terminal(environment.clone(), *id)],
         Item::File {
@@ -150,20 +144,18 @@ pub enum Copied {
 
 /// What copying `item` gives: the path of a file, a worktree or a
 /// workspace, the name of what runs.
-pub fn copied(item: &Item, tree: &Tree, terminals: &[TerminalSession]) -> Option<Copied> {
+pub fn copied(item: &Item, terminals: &[TerminalSession]) -> Option<Copied> {
     match item {
         Item::File { path, .. } | Item::Worktree(_, path) | Item::Workspace(_, path) => {
             Some(Copied::Path(path.clone()))
-        }
-        Item::Waiting(_, id) | Item::Session(_, id) => {
-            find(tree, id).map(|(_, s)| Copied::Name(s.name.clone()))
         }
         Item::Terminal(_, id) => terminals
             .iter()
             .find(|t| t.id == *id)
             .map(|t| Copied::Name(t.name.clone())),
-        Item::Gathered(own) => copied(own, tree, terminals),
+        Item::Gathered(own) => copied(own, terminals),
         Item::Environment(_)
+        | Item::Waiting(..)
         | Item::Across(..)
         | Item::Heading(..)
         | Item::GitHub(..)

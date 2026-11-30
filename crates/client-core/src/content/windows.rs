@@ -309,19 +309,20 @@ fn place_here(state: &ViewState, on_list: bool) -> Option<Place> {
     }
 }
 
-/// Open the session `id` of `environment` wherever it runs, as opening its
-/// row does, and select its row, but leave the keys where they are.
+/// Open the session `id` the server of `environment` drives wherever it
+/// works, as opening its row does, and select its row, but leave the keys
+/// where they are.
 pub(crate) fn show_session(
     state: &mut ViewState,
     environment: EnvironmentId,
     id: String,
 ) -> Vec<Effect> {
-    let work = state.hosts.work(&environment);
-    let Some((p, _)) = nav::find(tree::listed(work), &id) else {
+    let Some(shown) = state.driven.get(&environment, &id) else {
         return Vec::new();
     };
-    let p = Place::at(&environment, p);
-    let tab = Tab::Session(environment, id);
+    let work = state.hosts.work(&environment);
+    let p = super::place_of_driven(tree::listed(work), &environment, shown);
+    let tab = Tab::Driven(environment, id);
     if let Some(row) = nav::row_of(
         state.tree.rows(),
         tree::listed(work),

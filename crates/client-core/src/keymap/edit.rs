@@ -258,25 +258,6 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_s_console_is_written_as_a_table_inside_the_console_s() {
-        let claude = Context::Agent(adroit_model::Agent::Claude);
-        let out = unbind("", claude.name(), "Tab").unwrap();
-        assert_eq!(out, "[console.claude]\nTab = \"none\"\n");
-        assert_eq!(removed(&out), vec![("console.claude", "Tab".to_string())]);
-        let mine = "[console]\nx = \"tab.close\"\n\n[console.claude]\n# mine\nTab = \"none\"\n";
-        let out = bind(mine, claude.name(), "Tab", "console.send").unwrap();
-        assert!(out.contains("# mine\nTab = \"console.send\""), "{out}");
-        assert!(out.contains("x = \"tab.close\""), "{out}");
-        let out = reset(&out, claude.name(), "Tab").unwrap();
-        assert_eq!(
-            Keymap::with_user(&out)
-                .unwrap()
-                .keys_for(claude, &"prompt.write".parse().unwrap()),
-            Some("Tab".into())
-        );
-    }
-
-    #[test]
     fn the_defaults_are_known_by_area_and_keys() {
         assert_eq!(default_of("tree", "j"), Some("cursor.down".into()));
         assert_eq!(default_of("tree", "J"), None);

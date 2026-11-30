@@ -221,7 +221,7 @@ mod tests {
     #[test]
     fn consuming_a_sent_hidden_draft_preserves_newer_text_and_the_shown_tab() {
         let mut drafts = super::Drafts::default();
-        let tab = Some(crate::content::Tab::Session(here(), "session".into()));
+        let tab = Some(crate::content::Tab::Driven(here(), "session".into()));
         drafts.add(&tab, &["sent".into()]);
         assert!(!drafts.consume_hidden(&tab, "old"));
         assert!(drafts.consume_hidden(&tab, "sent"));
@@ -234,7 +234,7 @@ mod tests {
     use super::*;
 
     fn session(id: &str) -> Option<Tab> {
-        Some(Tab::Session(here(), id.into()))
+        Some(Tab::Driven(here(), id.into()))
     }
 
     fn kept(prompts: &[&str]) -> Vec<String> {
@@ -383,7 +383,7 @@ mod tests {
         d.show(None, String::new());
         assert_eq!(
             d.holding(),
-            HashSet::from([Tab::Session(here(), "a".into())])
+            HashSet::from([Tab::Driven(here(), "a".into())])
         );
         d.show(session("a"), String::new());
         assert!(d.holding().is_empty());

@@ -95,7 +95,7 @@ pub(crate) fn pan(state: &mut ViewState, dx: f64, dy: f64) -> Vec<Effect> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::details::panel::tests::{drawn_tab, with_images};
+    use crate::details::panel::tests::{chart_tab, with_images};
     use crate::msg::Msg;
     use crate::overlay::Holder;
     use crate::scenario::Scenario;
@@ -118,7 +118,7 @@ mod tests {
     fn an_image_of_resources_is_looked_at_among_the_others_where_it_is() {
         let run = with_images().send(Msg::LightboxOpen(plot()));
         let g = lightbox(&run).unwrap();
-        assert_eq!((g.images.clone(), g.at), (vec![drawn_tab(), plot()], 1));
+        assert_eq!((g.images.clone(), g.at), (vec![chart_tab(), plot()], 1));
         assert_eq!(crate::overlay::holder(run.state()), Some(Holder::Lightbox));
     }
 
@@ -132,14 +132,14 @@ mod tests {
     #[test]
     fn the_lightbox_steps_round_its_images_each_drawn_whole_again() {
         let run = with_images()
-            .send(Msg::LightboxOpen(drawn_tab()))
+            .send(Msg::LightboxOpen(chart_tab()))
             .send(Msg::LightboxAction(Action::LightboxZoomIn))
             .send(Msg::LightboxPan { dx: 0.2, dy: 0.0 })
             .send(Msg::LightboxAction(Action::LightboxNext));
         let g = lightbox(&run).unwrap();
         assert_eq!((g.shown(), g.zoom, g.pan), (&plot(), Zoom::FIT, (0.0, 0.0)));
         let run = run.send(Msg::LightboxAction(Action::LightboxNext));
-        assert_eq!(lightbox(&run).unwrap().shown(), &drawn_tab());
+        assert_eq!(lightbox(&run).unwrap().shown(), &chart_tab());
         let run = run.send(Msg::LightboxAction(Action::LightboxPrev));
         assert_eq!(lightbox(&run).unwrap().shown(), &plot());
     }
@@ -147,7 +147,7 @@ mod tests {
     #[test]
     fn fitting_the_image_again_puts_it_back_in_the_middle() {
         let run = with_images()
-            .send(Msg::LightboxOpen(drawn_tab()))
+            .send(Msg::LightboxOpen(chart_tab()))
             .send(Msg::LightboxAction(Action::LightboxZoomIn))
             .send(Msg::LightboxAction(Action::LightboxPanLeft))
             .send(Msg::LightboxAction(Action::LightboxPanUp));
@@ -161,7 +161,7 @@ mod tests {
     #[test]
     fn the_lightbox_takes_its_keys_from_its_own_area_and_closes() {
         let run = with_images()
-            .send(Msg::LightboxOpen(drawn_tab()))
+            .send(Msg::LightboxOpen(chart_tab()))
             .send(held("l"));
         assert_eq!(lightbox(&run).unwrap().shown(), &plot());
         // A key the lightbox has no binding for does nothing behind it.

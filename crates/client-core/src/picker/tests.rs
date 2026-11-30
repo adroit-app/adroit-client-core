@@ -11,7 +11,9 @@ use crate::content::{Area, Tab};
 use crate::effect::Effect;
 use crate::msg::Msg;
 use crate::scenario::Scenario;
-use crate::testing::{listing, session, session_tab, show_in, shows_there, there};
+use crate::testing::{
+    driven, drives, drives_in, listing, session, session_tab, show_in, shows_there, there,
+};
 use adroit_model::EnvironmentId;
 
 const HOME: &str = "/Users/me";
@@ -54,7 +56,8 @@ fn ctrl(name: &str) -> Msg {
     Msg::PickerKey(Key::new(name).ctrl())
 }
 
-/// A window with a session `a` running in `/r/a`, the picker open on it.
+/// A window with a session `a` running in `/r/a`, as the tree lists it and
+/// as the server drives it, the picker open on it.
 fn picking() -> Scenario {
     Scenario::new()
         .send(Msg::Opened {
@@ -62,6 +65,7 @@ fn picking() -> Scenario {
             home: HOME.into(),
         })
         .event(listing([session("a")]))
+        .send(drives([driven("a")]))
         .send(Msg::PickerOpen)
 }
 
@@ -530,20 +534,6 @@ fn a_place_chosen_from_another_environment_starts_its_draft_there() {
     );
 }
 
-#[test]
-fn a_session_chosen_from_another_environment_is_shown_from_there() {
-    let run = picking_in_two();
-    let at = lines_of(&run)
-        .iter()
-        .position(|(name, _)| name == "b-name")
-        .expect("b is offered");
-    let run = run.send(Msg::PickerChoose(at));
-    assert_eq!(
-        run.state().content.showing().tab,
-        Some(Tab::Session(there(), "b".into()))
-    );
-}
-
 /// A window with `a` running in its own environment and `b`, in a scratch
 /// directory of its own, in `there()`, showing `b`, the picker opened.
 fn picking_from_there() -> Scenario {
@@ -571,6 +561,7 @@ fn picking_from_there() -> Scenario {
                 })
             }),
         )
+        .send(drives_in(there(), [driven("b")]))
         .send(Msg::ShowSession(there(), "b".into()))
         .send(Msg::Focus(Area::Console));
     run.send(Msg::PickerOpen)

@@ -15,7 +15,7 @@ use super::{Folds, Heading, Item};
 /// by its root. The sessions waiting on the user are not among them: the
 /// tree view lists those of every environment after all the rest. `driven`
 /// gives the sessions the server drives that work in a worktree, by their ids,
-/// listed after the others there.
+/// listed under its Sessions heading.
 pub fn items(
     environment: &EnvironmentId,
     tree: &Tree,
@@ -161,27 +161,23 @@ pub(super) fn listed_under(terminal: &TerminalSession) -> Option<Heading> {
         .then_some(Heading::Terminals)
 }
 
-/// What runs in a worktree of `environment`, under one of its headings;
-/// Files holds no such rows.
+/// What runs in a worktree of `environment` under one of its headings, as
+/// the work host lists it: the terminals. Files holds no such rows, nor
+/// Sessions, whose sessions the server drives.
 pub fn under(environment: &EnvironmentId, w: &WorktreeNode, heading: Heading) -> Vec<Item> {
     match heading {
-        Heading::Sessions => w
-            .sessions
-            .iter()
-            .map(|s| Item::Session(environment.clone(), s.id.clone()))
-            .collect(),
         Heading::Terminals => w
             .terminals
             .iter()
             .filter(|t| listed_under(t) == Some(heading))
             .map(|t| Item::Terminal(environment.clone(), t.id))
             .collect(),
-        Heading::Files => Vec::new(),
+        Heading::Sessions | Heading::Files => Vec::new(),
     }
 }
 
 /// What runs in a worktree under `heading`, the sessions the server drives
-/// after the others under Sessions.
+/// under Sessions.
 fn with_driven(
     environment: &EnvironmentId,
     w: &WorktreeNode,
@@ -213,9 +209,6 @@ pub fn depth(tree: &Tree, item: &Item) -> usize {
         Item::GitHubItem(..) | Item::GitHubFailed(..) => 2,
         Item::Gathered(_) => 2,
         Item::Heading(_, path, _) => heading_at(path),
-        Item::Session(_, id) => tree
-            .find(id)
-            .map_or(0, |(_, w, _)| heading_at(&w.worktree.path) + 1),
         Item::Driven(_, worktree, _) => {
             match tree.worktrees().any(|w| &w.worktree.path == worktree) {
                 true => heading_at(worktree) + 1,

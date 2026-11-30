@@ -1,21 +1,10 @@
 //! Where a key, a text typed or a paste goes, by the area that has the keys
 //! and what the console shows there, and what the footer says of it.
 
-use adroit_model::{Agent, Key};
+use adroit_model::Key;
 
 use crate::content::{Area, Tab};
 use crate::keymap::{Chord, Context};
-
-/// Whether every key but the window's own goes to the program in the
-/// console: a shell's from the console, and a session waiting on a choice
-/// from the prompt as well, so its choices move without leaving the prompt.
-pub fn passes(area: Area, session: bool, waits: bool) -> bool {
-    match area {
-        Area::Console => !session || waits,
-        Area::Prompt => session && waits,
-        Area::Sidebar | Area::Details => false,
-    }
-}
 
 /// Where typed or pasted text goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,39 +15,20 @@ pub enum Typed {
     Nowhere,
 }
 
-/// Where text typed or pasted in `area` goes: text for a `session` is
-/// written in the prompt, but while the console passes keys `direct`ly or
-/// the session `waits` on an answer.
-pub fn typed_into(area: Area, session: bool, direct: bool, waits: bool) -> Typed {
+/// Where text typed or pasted in `area` goes: the console's program takes
+/// it there, and the prompt takes it in the prompt.
+pub fn typed_into(area: Area) -> Typed {
     match area {
-        Area::Console if session && !direct && !waits => Typed::Prompt,
         Area::Console => Typed::Program,
-        Area::Prompt if passes(area, session, waits) => Typed::Program,
         Area::Prompt => Typed::Prompt,
         Area::Sidebar | Area::Details => Typed::Nowhere,
     }
-}
-
-/// Whether a key that ends no binding starts reading the console. Read
-/// already, the key broke off a `global` sequence, which is not the reader's:
-/// `Ctrl+q s` would split its window.
-pub fn starts_reading(area: Area, session: bool, passing: bool, reading: bool) -> bool {
-    area == Area::Console && session && !passing && !reading
 }
 
 /// Whether `key` is one of the window's own wherever the keys are: held with
 /// Command or with `Mod`.
 pub fn app_key(key: &Key) -> bool {
     key.meta || Chord::held_mod(key)
-}
-
-/// The session an empty prompt sent passes Ctrl+Enter to: the one whose tab
-/// it was written for; a draft or a shell gets nothing from an empty one.
-pub fn passes_enter(tab: Option<&Tab>, text: &str) -> Option<String> {
-    match tab {
-        Some(Tab::Session(_, id)) if text.trim().is_empty() => Some(id.clone()),
-        _ => None,
-    }
 }
 
 /// The areas whose bindings a key is looked up in, nearest first: the
@@ -86,17 +56,6 @@ pub fn filing(mut here: Vec<Context>, area: Area, on_file: bool) -> Vec<Context>
     if area == Area::Sidebar && on_file {
         let at = here.iter().position(|c| *c == Context::Tree).unwrap_or(0);
         here.insert(at, Context::Filer);
-    }
-    here
-}
-
-/// `here` with the bindings of `agent`'s console just before the console's,
-/// where the console's are looked up.
-pub fn for_agent(mut here: Vec<Context>, agent: Option<Agent>) -> Vec<Context> {
-    if let Some(agent) = agent
-        && let Some(at) = here.iter().position(|c| *c == Context::Console)
-    {
-        here.insert(at, Context::Agent(agent));
     }
     here
 }
@@ -148,8 +107,6 @@ pub struct Footing<'a> {
     pub shown: Option<&'a Tab>,
     /// The console passes every key on.
     pub direct: bool,
-    /// The session shown waits on an answer, or shows a dialog.
-    pub answering: bool,
     /// The reader's mode, while the console is read.
     pub reading: Option<&'a str>,
     /// The prompt's mode, as its class and its word.
@@ -171,14 +128,11 @@ impl Footing<'_> {
                     ("READ", "normal")
                 }
             }
-            Area::Console if self.answering || matches!(self.shown, Some(Tab::Terminal(_, _))) => {
-                ("PASS", "pass")
-            }
+            Area::Console if matches!(self.shown, Some(Tab::Terminal(_, _))) => ("PASS", "pass"),
             Area::Console if matches!(self.shown, Some(Tab::Viewer(_, _) | Tab::GitHub { .. })) => {
                 ("VIEWER", "normal")
             }
             Area::Console => ("CONSOLE", "normal"),
-            Area::Prompt if self.answering => ("PASS", "pass"),
             Area::Prompt => (self.prompt.1, self.prompt.0),
             Area::Sidebar => ("TREE", "normal"),
             Area::Details => ("DETAILS", "normal"),

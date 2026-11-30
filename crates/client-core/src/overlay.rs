@@ -2,13 +2,14 @@
 //! opened on a row, a tab or a link, a question to answer, a session's new
 //! name being typed, the sheet adding an environment, and the banner about the sessions' daemon.
 
-use adroit_model::{EnvironmentId, Key, Session};
+use adroit_model::{EnvironmentId, Key};
 use adroit_protocol::Request;
 
 use crate::actions::Action;
 use crate::chrome::{self, Chrome};
 use crate::content::{Area, Tab};
 use crate::cursor;
+use crate::driven::DrivenView;
 use crate::effect::Effect;
 use crate::host::Hosts;
 use crate::keymap::help::{self, Press};
@@ -16,7 +17,7 @@ use crate::keymap::{Context, Keymap, Step};
 use crate::msg::Msg;
 use crate::picker::{self, PickerView};
 use crate::state::ViewState;
-use crate::tree::nav::{self, Item};
+use crate::tree::nav::Item;
 use crate::update::step;
 
 mod banner;
@@ -80,21 +81,18 @@ pub struct MenuEntry {
 }
 
 /// The entries of `menu` in the order it draws them, for the session it is
-/// on as `hosts` list it.
-pub fn menu_entries(menu: &Menu, hosts: &Hosts) -> Vec<MenuEntry> {
+/// on as `driven` lists it, in the window whose environments `hosts` hold.
+pub fn menu_entries(menu: &Menu, hosts: &Hosts, driven: &DrivenView) -> Vec<MenuEntry> {
     let target = match &menu.target {
         Target::Row(row) => Target::Row(row.own().clone()),
         other => other.clone(),
     };
     let session = match &target {
-        Target::Row(Item::Session(environment, id) | Item::Waiting(environment, id))
-        | Target::Tab(Tab::Session(environment, id)) => {
-            let tree = crate::tree::listed(hosts.work(environment));
-            nav::find(tree, id).map(|(_, s)| s.clone())
-        }
+        Target::Row(Item::Driven(environment, _, id) | Item::Waiting(environment, id))
+        | Target::Tab(Tab::Driven(environment, id)) => driven.get(environment, id),
         _ => None,
     };
-    context_menu::groups(&target, session.as_ref(), &hosts.environment, menu.reach)
+    context_menu::groups(&target, session, &hosts.environment, menu.reach)
         .into_iter()
         .enumerate()
         .flat_map(|(g, group)| {
@@ -237,14 +235,16 @@ fn menu_key(state: &mut ViewState, action: Option<Action>) -> Vec<Effect> {
     let Some(menu) = state.overlays.menu.as_mut() else {
         return Vec::new();
     };
-    let len = menu_entries(menu, &state.hosts).len();
+    let len = menu_entries(menu, &state.hosts, &state.driven).len();
     let delta = match action {
         Some(Action::OverlayDown) => 1,
         Some(Action::OverlayUp) => -1,
         Some(Action::OverlayChoose) => {
-            let chosen = menu
-                .cursor
-                .and_then(|at| menu_entries(menu, &state.hosts).into_iter().nth(at));
+            let chosen = menu.cursor.and_then(|at| {
+                menu_entries(menu, &state.hosts, &state.driven)
+                    .into_iter()
+                    .nth(at)
+            });
             return match chosen {
                 Some(entry) => {
                     let target = menu.target.clone();
@@ -299,21 +299,34 @@ pub(crate) fn ask(state: &mut ViewState, ask: Ask) -> Vec<Effect> {
 }
 
 /// Ask to end a session: the selected row's, from the tree, or else the
-/// one the console shows.
+/// one the console shows; or to forget it, once its driver has ended.
 pub(crate) fn ask_stop(state: &mut ViewState, selection: bool) -> Vec<Effect> {
     let chosen = match state.tree.selected.as_ref().map(Item::own) {
-        Some(Item::Session(environment, id) | Item::Waiting(environment, id)) if selection => {
+        Some(Item::Driven(environment, _, id) | Item::Waiting(environment, id)) if selection => {
             Some((environment, id))
         }
         _ => match state.content.active() {
-            Some(Tab::Session(environment, id)) => Some((environment, id)),
+            Some(Tab::Driven(environment, id)) => Some((environment, id)),
             _ => None,
         },
     };
     if let Some((environment, id)) = chosen
-        && let Some((_, s)) = state.hosts.session(environment, id)
+        && let Some(driven) = state.driven.get(environment, id)
     {
-        state.overlays.confirm = Some(Ask::Stop(environment.clone(), s.clone()));
+        let (environment, id, title) = (environment.clone(), id.clone(), driven.title());
+        state.overlays.confirm = Some(if driven.summary.running {
+            Ask::Stop {
+                environment,
+                id,
+                title,
+            }
+        } else {
+            Ask::Forget {
+                environment,
+                id,
+                title,
+            }
+        });
     }
     Vec::new()
 }
@@ -336,21 +349,15 @@ pub(crate) fn answer(state: &mut ViewState, yes: bool) -> Vec<Effect> {
         leave_relay(state, &ask);
         return Vec::new();
     }
-    let stop = |environment: &EnvironmentId, session: Session| Effect::Host {
-        environment: environment.clone(),
-        request: Request::Stop {
-            session: Box::new(session),
-        },
-    };
+    let stop =
+        |environment: &EnvironmentId, id: String| crate::driven::stop(environment.clone(), id);
     match ask {
-        Ask::Stop(environment, session) => vec![stop(&environment, session)],
-        Ask::KillProcess(environment, session, process) => vec![Effect::Host {
-            environment,
-            request: Request::Kill {
-                session: Box::new(session),
-                process,
-            },
-        }],
+        Ask::Stop {
+            environment, id, ..
+        } => vec![stop(&environment, id)],
+        Ask::Forget {
+            environment, id, ..
+        } => vec![crate::driven::forget(environment, id)],
         Ask::RestartDaemon(environment) => vec![Effect::RestartDaemon(environment)],
         Ask::RestartGateway => vec![Effect::RestartGateway],
         Ask::UpdateMachine(environment, _) => vec![Effect::UpdateMachine(environment)],

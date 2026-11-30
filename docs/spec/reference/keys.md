@@ -90,8 +90,8 @@ changes them ([keys](../keys.md)).
 | `relay.decline` |  | pass on nothing of the words read | `confirm`: `d` |
 | `session.tui` | Open in Agent's TUI | open the session shown, one Adroit draws from its events, in its agent's own TUI in a terminal, while it is idle; it takes nothing from the window until that terminal ends, then goes on under Adroit again | `conversation`: `T` |
 | `session.interrupt` | Interrupt Turn | interrupt the turn of the session shown, one Adroit draws from its events | `conversation`: `Ctrl+c` |
-| `session.stop` | End… | end a session Adroit runs after asking; Claude Code keeps its conversation, for `/resume` in a session started later; on a terminal's row, end that terminal | `global`: `Mod+Backspace`<br>`tree`: `X`<br>`console`: `X`<br>`conversation`: `X` |
-| `session.rename` | Rename… | edit the name of a session Adroit runs in place; the tree shows it, and the session is sent Claude Code's `/rename` so its own interface says it too | `tree`: `R` |
+| `session.stop` | End… | end a session after asking; its agent keeps its conversation, for `session.resume` to go on with later; on a session whose driver ended, forget it after asking; on a terminal's row, end that terminal | `global`: `Mod+Backspace`<br>`tree`: `X`<br>`conversation`: `X` |
+| `session.rename` | Rename… | edit the name of a session in place; the tree shows it, and its server calls it so from then on | `tree`: `R` |
 | `session.profile_next` | Next Profile of New Session | while a session not started yet is shown, switch the profile it is to start from to the next one ([details](../sessions.md#agents)) | `draft`: `Ctrl+g p` |
 | `session.profile_prev` | Previous Profile of New Session | while a session not started yet is shown, switch the profile it is to start from to the previous one ([details](../sessions.md#agents)) | `draft`: `Ctrl+g P` |
 | `shell.open` | Open Shell | open a shell in the worktree | `global`: `Mod+s`<br>`tree`: `$` |
@@ -120,16 +120,15 @@ changes them ([keys](../keys.md)).
 | `scroll.half_up` |  | scroll up half a page, what `scroll.down` scrolls | `details`: `Ctrl+u`<br>`viewer`: `Ctrl+u`<br>`overlay`: `Ctrl+u` |
 | `scroll.top` |  | scroll to the top, what `scroll.down` scrolls | `viewer`: `g g` |
 | `scroll.bottom` |  | scroll to the bottom, what `scroll.down` scrolls | `viewer`: `G` |
-| `console.send_next` |  | send the next key as it is, whatever it is bound to | `console`: `Ctrl+g Ctrl+o` |
-| `console.pass_every_key` |  | send every key as it is until `Escape`; `Ctrl+c` sends `Escape` meanwhile | `console`: `Ctrl+g i`, `Ctrl+g Ctrl+i` |
+| `console.send_next` |  | send the next key as it is, whatever it is bound to |  |
+| `console.pass_every_key` |  | send every key as it is until `Escape`; `Ctrl+c` sends `Escape` meanwhile |  |
 | `console.read` |  | read the console with Vim's keys, to move, search, select and yank in it, whatever it shows: a shell or a session showing a dialog too, whose keys are otherwise all its own; from a session's prompt, read the console above it | `global`: `Ctrl+q [` |
 | `prompt.focus` | Prompt | give the prompt the keys |  |
 | `prompt.write` |  | give the prompt the keys, and the key pressed with them | `tree`: `i`, `a`<br>`console`: `i`, `a`, `I`, `A`, `o`, `O`<br>`conversation`: `i`, `a`, `I`, `A`, `o`, `O` |
 | `prompt.send` | Send Prompt | send what the prompt holds |  |
 | `prompt.images` | Select Attached Image | select an attached image | `prompt`: `Mod+i` |
-| `prompt.take_suggestion` |  | on an empty prompt, send the key pressed to the session and then bring the session's input into the prompt, so a prompt Claude Code suggests is taken to edit; an agent whose input cannot be taken back gets the key alone. On a prompt holding text or images, the key, Tab when none, is typed into Neovim |  |
-| `prompt.history_prev` |  | put the prompt sent before the one shown in the prompt, to change and send again: those Claude Code recalls with its Up arrow where the focused window's session works | `console`: `ArrowUp`, `Ctrl+p` |
-| `prompt.history_next` |  | put the prompt sent after the one shown in the prompt, as `prompt.history_prev` does | `console`: `ArrowDown`, `Ctrl+n` |
+| `prompt.history_prev` |  | put the prompt sent before the one shown in the prompt, to change and send again: those Claude Code recalls with its Up arrow where the focused window's session works |  |
+| `prompt.history_next` |  | put the prompt sent after the one shown in the prompt, as `prompt.history_prev` does |  |
 | `settings.open` | Settings… | open the Settings window, on the environment of the row selected in the tree or else of the tab shown | `global`: `Mod+,` |
 | `daemon.restart` | Restart Session Daemon… | restart the sessions' daemon after asking, ending every session it holds ([details](../sessions.md#the-hosts)) |  |
 | `gateway.restart` | Restart Gateway… | restart the gateway serving this computer to paired ones after asking, so it announces itself again on the network as it is now; the sessions running here keep running ([details](../remote-execution.md#paired-work-machines)) |  |
@@ -162,7 +161,7 @@ changes them ([keys](../keys.md)).
 | `overlay.down` |  | over the window, move to the next row of a picker's list, a menu or the sheet adding an environment, going round at the end; scroll the keys help down a line | `overlay`: `Ctrl+n`, `Ctrl+j`, `ArrowDown`, `Tab`, `j` |
 | `overlay.up` |  | over the window, move to the previous row, as `overlay.down` moves to the next; scroll the keys help up a line | `overlay`: `Ctrl+p`, `Ctrl+k`, `ArrowUp`, `Shift+Tab`, `k` |
 | `overlay.choose` |  | over the window, choose the row moved to in a picker's list, a menu or the sheet adding an environment; a question is answered yes | `overlay`: `Enter`<br>`confirm`: `y` |
-| `console.send [<key>]` |  | send the key pressed to the session; with a key named after it, as in `console.send Escape`, send that key instead | `global`: `Ctrl+q .` (`console.send Ctrl+q`)<br>`console`: `Enter`, `Ctrl+Enter` (`console.send Enter`), `ArrowLeft`, `ArrowRight`, `Tab`, `Shift+Tab`, `F2`, `Ctrl+l`, `Ctrl+o`, `Ctrl+t`, `Ctrl+_`, `Ctrl+-` (`console.send Ctrl+_`), `Ctrl+c` (`console.send Escape`), `g Ctrl+c` (`console.send Ctrl+c`) |
+| `console.send [<key>]` |  | send the key pressed to the session; with a key named after it, as in `console.send Escape`, send that key instead | `global`: `Ctrl+q .` (`console.send Ctrl+q`) |
 | `tab.go <n>` |  | show the content's tab numbered `n`, from 1 to 8, or the last when there are fewer; 9 shows the last however many there are | `global`: `Ctrl+q 1` (`tab.go 1`), `Ctrl+q 2` (`tab.go 2`), `Ctrl+q 3` (`tab.go 3`), `Ctrl+q 4` (`tab.go 4`), `Ctrl+q 5` (`tab.go 5`), `Ctrl+q 6` (`tab.go 6`), `Ctrl+q 7` (`tab.go 7`), `Ctrl+q 8` (`tab.go 8`), `Ctrl+q 9` (`tab.go 9`), `Mod+1` (`tab.go 1`), `Mod+2` (`tab.go 2`), `Mod+3` (`tab.go 3`), `Mod+4` (`tab.go 4`), `Mod+5` (`tab.go 5`), `Mod+6` (`tab.go 6`), `Mod+7` (`tab.go 7`), `Mod+8` (`tab.go 8`), `Mod+9` (`tab.go 9`) |
 | `tab.merge <n>` |  | merge the content's tab shown into the tab numbered `n`, as `tab.merge_last` does, from 1 to 8, or the last when there are fewer; 9 is the last however many there are | `global`: `Ctrl+q m 1` (`tab.merge 1`), `Ctrl+q m 2` (`tab.merge 2`), `Ctrl+q m 3` (`tab.merge 3`), `Ctrl+q m 4` (`tab.merge 4`), `Ctrl+q m 5` (`tab.merge 5`), `Ctrl+q m 6` (`tab.merge 6`), `Ctrl+q m 7` (`tab.merge 7`), `Ctrl+q m 8` (`tab.merge 8`), `Ctrl+q m 9` (`tab.merge 9`) |
 
@@ -354,34 +353,12 @@ changes them ([keys](../keys.md)).
 "Ctrl+u" = "scroll.half_up"
 
 [console]
-"Enter" = "console.send"
-"Ctrl+Enter" = "console.send Enter"
-"ArrowUp" = "prompt.history_prev"
-"ArrowDown" = "prompt.history_next"
-"ArrowLeft" = "console.send"
-"ArrowRight" = "console.send"
-"Tab" = "console.send"
-"Shift+Tab" = "console.send"
-"F2" = "console.send"
-"Ctrl+l" = "console.send"
-"Ctrl+p" = "prompt.history_prev"
-"Ctrl+n" = "prompt.history_next"
-"Ctrl+o" = "console.send"
-"Ctrl+t" = "console.send"
-"Ctrl+_" = "console.send"
-"Ctrl+-" = "console.send Ctrl+_"
-"Ctrl+c" = "console.send Escape"
-"g Ctrl+c" = "console.send Ctrl+c"
-"Ctrl+g Ctrl+o" = "console.send_next"
-"Ctrl+g i" = "console.pass_every_key"
-"Ctrl+g Ctrl+i" = "console.pass_every_key"
 "i" = "prompt.write"
 "a" = "prompt.write"
 "I" = "prompt.write"
 "A" = "prompt.write"
 "o" = "prompt.write"
 "O" = "prompt.write"
-"X" = "session.stop"
 
 [conversation]
 "i" = "prompt.write"
@@ -393,9 +370,6 @@ changes them ([keys](../keys.md)).
 "Ctrl+c" = "session.interrupt"
 "X" = "session.stop"
 "T" = "session.tui"
-
-[console.claude]
-"Tab" = "prompt.write"
 
 [prompt]
 "Mod+i" = "prompt.images"

@@ -2,17 +2,26 @@
 
 use std::path::PathBuf;
 
-use adroit_model::{EnvironmentId, Process, Relay, Session, SessionCode};
+use adroit_model::{EnvironmentId, Relay, SessionCode};
 
-use crate::details::Entry;
 use crate::icons::Icon;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ask {
-    /// End the session, in the environment it runs in.
-    Stop(EnvironmentId, Session),
-    /// Kill the process of the session, in the environment it runs in.
-    KillProcess(EnvironmentId, Session, Process),
+    /// End the session `id` the server of `environment` drives, called
+    /// `title`.
+    Stop {
+        environment: EnvironmentId,
+        id: String,
+        title: String,
+    },
+    /// Let go of the session `id` of `environment`, called `title`, whose
+    /// driver ended: it is listed no longer.
+    Forget {
+        environment: EnvironmentId,
+        id: String,
+        title: String,
+    },
     /// Restart the terminal host of the environment.
     RestartDaemon(EnvironmentId),
     /// Restart the gateway that serves this computer to paired ones.
@@ -22,20 +31,20 @@ pub enum Ask {
     /// Update the Adroit of the environment's work machine, by its name.
     UpdateMachine(EnvironmentId, String),
     /// Take the workspace at `root`, by this name, out of the tree, ending
-    /// what runs there: these sessions and the terminals by these ids.
+    /// what runs there: the sessions by these ids and the terminals by these ids.
     RemoveWorkspace {
         environment: EnvironmentId,
         root: PathBuf,
         name: String,
-        sessions: Vec<Session>,
+        sessions: Vec<String>,
         terminals: Vec<u128>,
     },
     /// End what runs in a worktree, by this name, which takes its row out
-    /// of the tree: these sessions and the terminals by these ids.
+    /// of the tree: the sessions by these ids and the terminals by these ids.
     CloseWorktree {
         environment: EnvironmentId,
         name: String,
-        sessions: Vec<Session>,
+        sessions: Vec<String>,
         terminals: Vec<u128>,
     },
     /// Move `sources` into `dir` of `worktree`, as the clipboard holds them
@@ -64,38 +73,21 @@ pub enum Ask {
 }
 
 impl Ask {
-    /// Kill the process the overview's row `entry` stands for, in
-    /// `session` of `environment`; a process already gone is not asked of.
-    pub fn kill_process(
-        environment: &EnvironmentId,
-        session: Option<&Session>,
-        entry: Option<&Entry>,
-    ) -> Option<Self> {
-        match entry? {
-            Entry::Process(process) if !process.zombie => Some(Self::KillProcess(
-                environment.clone(),
-                session?.clone(),
-                process.clone(),
-            )),
-            _ => None,
-        }
-    }
-
     /// What the dialog shows: its icon, its title, what it says, and what
     /// answering yes is called.
     pub fn dialog(&self) -> (Icon, String, String, &'static str) {
         match self {
-            Self::Stop(_, s) => (
+            Self::Stop { title, .. } => (
                 Icon::PlayerStop,
-                format!("End {}?", s.name),
+                format!("End {title}?"),
                 "The agent exits where it runs. Its conversation remains in the provider's history.".into(),
                 "End",
             ),
-            Self::KillProcess(_, s, p) => (
-                Icon::X,
-                format!("Kill {}?", p.name),
-                format!("Send SIGKILL to PID {} in session {}? Unsaved work in this process will be lost.", p.pid, s.name),
-                "Kill process",
+            Self::Forget { title, .. } => (
+                Icon::Trash,
+                format!("Forget {title}?"),
+                "Its driver has ended; it is listed no longer. Its conversation remains in the provider's history.".into(),
+                "Forget",
             ),
             Self::RestartDaemon(_) => (
                 Icon::ServerBolt,
@@ -202,11 +194,12 @@ impl Ask {
     /// Whether answering yes loses what cannot be had back.
     pub fn destroys(&self) -> bool {
         match self {
-            Self::KillProcess(..) | Self::RestartDaemon(_) => true,
+            Self::RestartDaemon(_) => true,
             Self::RemoveWorkspace { terminals, .. } | Self::CloseWorktree { terminals, .. } => {
                 !terminals.is_empty()
             }
-            Self::Stop(..)
+            Self::Stop { .. }
+            | Self::Forget { .. }
             | Self::RestartGateway
             | Self::RemoveEnvironment(..)
             | Self::UpdateMachine(..)
@@ -230,7 +223,7 @@ fn named(paths: &[PathBuf]) -> String {
 }
 
 /// What ends, said as a count of each kind.
-fn running(sessions: &[Session], terminals: &[u128]) -> String {
+fn running(sessions: &[String], terminals: &[u128]) -> String {
     [
         counted(sessions.len(), "session"),
         counted(terminals.len(), "terminal"),
@@ -255,9 +248,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn restarting_the_daemon_is_asked_as_a_loss_as_killing_a_process_is() {
+    fn restarting_the_daemon_is_asked_as_a_loss_and_ending_or_forgetting_a_session_is_not() {
         assert!(Ask::RestartDaemon(EnvironmentId::default()).destroys());
-        assert!(!Ask::Stop(EnvironmentId::default(), Session::default()).destroys());
+        let stop = Ask::Stop {
+            environment: EnvironmentId::default(),
+            id: "a".into(),
+            title: "fix".into(),
+        };
+        assert!(!stop.destroys());
+        assert_eq!(stop.dialog().1, "End fix?");
+        let forget = Ask::Forget {
+            environment: EnvironmentId::default(),
+            id: "a".into(),
+            title: "fix".into(),
+        };
+        assert!(!forget.destroys());
+        assert_eq!(forget.dialog().1, "Forget fix?");
     }
 
     #[test]
@@ -279,7 +285,7 @@ mod tests {
         assert!(!ask.destroys());
     }
 
-    fn removing(sessions: Vec<Session>, terminals: Vec<u128>) -> Ask {
+    fn removing(sessions: Vec<String>, terminals: Vec<u128>) -> Ask {
         Ask::RemoveWorkspace {
             environment: EnvironmentId::default(),
             root: "/api".into(),
@@ -292,14 +298,14 @@ mod tests {
     #[test]
     fn removing_a_workspace_names_it_and_counts_what_ends_there() {
         let (_, title, body, action) =
-            removing(vec![Session::default(), Session::default()], vec![7]).dialog();
+            removing(vec!["a".to_string(), "a".to_string()], vec![7]).dialog();
         assert_eq!(title, "Remove api from the tree?");
         assert!(
             body.starts_with("Ending its 2 sessions and 1 terminal takes"),
             "{body}"
         );
         assert_eq!(action, "End and remove");
-        let (_, _, body, _) = removing(vec![Session::default()], vec![]).dialog();
+        let (_, _, body, _) = removing(vec!["a".to_string()], vec![]).dialog();
         assert!(body.starts_with("Ending its 1 session takes"), "{body}");
     }
 
@@ -311,7 +317,7 @@ mod tests {
             sessions,
             terminals,
         };
-        let ask = closing(vec![Session::default()], vec![7, 8]);
+        let ask = closing(vec!["a".to_string()], vec![7, 8]);
         let (_, title, body, action) = ask.dialog();
         assert_eq!(title, "Close feat/oauth?");
         assert!(
@@ -320,48 +326,12 @@ mod tests {
         );
         assert_eq!(action, "End and close");
         assert!(ask.destroys());
-        assert!(!closing(vec![Session::default()], vec![]).destroys());
+        assert!(!closing(vec!["a".to_string()], vec![]).destroys());
     }
 
     #[test]
     fn removing_a_workspace_is_asked_as_a_loss_only_when_terminals_end_with_it() {
-        assert!(!removing(vec![Session::default()], vec![]).destroys());
+        assert!(!removing(vec!["a".to_string()], vec![]).destroys());
         assert!(removing(vec![], vec![7]).destroys());
-    }
-
-    #[test]
-    fn killing_an_overview_process_requires_a_confirmation_bound_to_its_session_and_identity() {
-        let session = adroit_model::testing::session("session-one")
-            .name("work")
-            .build();
-        let mut process = Process {
-            pid: 123,
-            started_secs: 456,
-            name: "node_repl".into(),
-            ..Default::default()
-        };
-        let there = EnvironmentId::new("there");
-        let ask = Ask::kill_process(
-            &there,
-            Some(&session),
-            Some(&Entry::Process(process.clone())),
-        )
-        .unwrap();
-        assert_eq!(
-            ask,
-            Ask::KillProcess(there.clone(), session.clone(), process.clone())
-        );
-        let (_, title, body, action) = ask.dialog();
-        assert!(title.contains("node_repl"));
-        assert!(body.contains("123"));
-        assert!(body.contains("work"));
-        assert!(body.contains("SIGKILL"));
-        assert_eq!(action, "Kill process");
-        assert!(Ask::kill_process(&there, None, Some(&Entry::Process(process.clone()))).is_none());
-        assert!(Ask::kill_process(&there, Some(&session), None).is_none());
-        process.zombie = true;
-        assert!(
-            Ask::kill_process(&there, Some(&session), Some(&Entry::Process(process))).is_none()
-        );
     }
 }

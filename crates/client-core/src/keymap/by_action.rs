@@ -423,7 +423,7 @@ mod tests {
             ("details.tab 3", "Details"),
             ("filter", "Sessions"),
             ("tab.go 3", "Tabs"),
-            ("console.send Escape", "Console"),
+            ("console.send Ctrl+q", "Console"),
         ];
         for (action, want) in cases {
             assert_eq!(find(&sections, action).0, want, "{action}");

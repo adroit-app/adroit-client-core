@@ -1,7 +1,6 @@
 //! A session's name, or an environment's, being edited where it is shown.
 
-use adroit_model::{EnvironmentId, Session};
-use adroit_protocol::Request;
+use adroit_model::EnvironmentId;
 
 use crate::chrome::status_line;
 use crate::content::Tab;
@@ -33,13 +32,14 @@ pub struct Rename {
 }
 
 impl Rename {
-    /// Start renaming `session` of `environment`, with its name to change.
-    pub fn of(environment: &EnvironmentId, session: &Session, place: Place) -> Self {
+    /// Start renaming the session `id` of `environment`, called `name` now,
+    /// with its name to change.
+    pub fn of(environment: &EnvironmentId, id: &str, name: &str, place: Place) -> Self {
         Self {
             environment: environment.clone(),
-            id: session.id.clone(),
-            was: session.name.clone(),
-            text: session.name.clone(),
+            id: id.to_string(),
+            was: name.to_string(),
+            text: name.to_string(),
             place,
         }
     }
@@ -80,16 +80,10 @@ impl Rename {
         let name = self.text.trim();
         (!name.is_empty() && name != self.was).then(|| name.to_string())
     }
-
-    /// Whether the name was emptied, which hands naming back to its agent.
-    pub fn emptied(&self) -> bool {
-        self.text.trim().is_empty()
-    }
 }
 
 /// Start typing a new name for the session `id` of `environment` where
-/// `place` shows it, or for `environment` itself on its heading; a session
-/// waiting on an answer is answered first.
+/// `place` shows it, or for `environment` itself on its heading.
 pub(crate) fn start_rename(
     state: &mut ViewState,
     environment: &EnvironmentId,
@@ -101,17 +95,11 @@ pub(crate) fn start_rename(
         state.overlays.rename = Some(Rename::of_environment(environment, &name));
         return Vec::new();
     }
-    match state.hosts.session(environment, id).map(|(_, s)| s) {
-        Some(s) if s.state.takes_every_key() => {
-            let text = format!("Answer {} first, then rename it", s.name);
-            status_line::notice(&mut state.chrome.status, text)
-        }
-        Some(s) => {
-            state.overlays.rename = Some(Rename::of(environment, s, place));
-            Vec::new()
-        }
-        None => Vec::new(),
+    if let Some(driven) = state.driven.get(environment, id) {
+        let name = driven.title();
+        state.overlays.rename = Some(Rename::of(environment, id, &name, place));
     }
+    Vec::new()
 }
 
 /// The name typed so far in the field for `id` of `environment` where
@@ -136,7 +124,8 @@ pub(crate) fn type_name(
 
 /// The field for `id` of `environment` where `place` shows it left, the
 /// name typed kept or given up; an older field leaving takes nothing from a
-/// newer one.
+/// newer one. A session is not given a name another session of its
+/// environment has.
 pub(crate) fn end_rename(
     state: &mut ViewState,
     environment: &EnvironmentId,
@@ -154,23 +143,18 @@ pub(crate) fn end_rename(
             .into_iter()
             .collect(),
         Some(r) if commit => match r.name() {
-            Some(name) => {
-                let tab = Tab::Session(r.environment.clone(), r.id.clone());
-                let agent = crate::content::agent_of(state, Some(&tab));
-                vec![Effect::Host {
-                    environment: r.environment,
-                    request: Request::Rename {
-                        id: r.id,
-                        name,
-                        was: r.was,
-                        agent,
-                    },
-                }]
+            Some(name)
+                if state
+                    .driven
+                    .of(&r.environment)
+                    .any(|d| d.summary.id != r.id && d.title() == name) =>
+            {
+                status_line::notice(
+                    &mut state.chrome.status,
+                    format!("Another session is called {name} already"),
+                )
             }
-            None if r.emptied() => vec![Effect::Host {
-                environment: r.environment,
-                request: Request::HandBackName { id: r.id },
-            }],
+            Some(name) => vec![crate::driven::rename(r.environment, r.id, name)],
             None => Vec::new(),
         },
         _ => Vec::new(),
@@ -185,7 +169,7 @@ pub(crate) fn keep_rename(state: &mut ViewState) {
     let shown = match r.place {
         Place::Sidebar => state.chrome.panels.layout.show_sidebar
             && state.tree.rows().iter().any(
-                |item| matches!(item.own(), Item::Session(e, id) | Item::Waiting(e, id) if *e == r.environment && *id == r.id),
+                |item| matches!(item.own(), Item::Driven(e, _, id) | Item::Waiting(e, id) if *e == r.environment && *id == r.id),
             ),
         Place::Heading => {
             state.chrome.panels.layout.show_sidebar
@@ -199,7 +183,7 @@ pub(crate) fn keep_rename(state: &mut ViewState) {
             .windows
             .tabs()
             .iter()
-            .any(|t| matches!(&t.focused().shows, Tab::Session(e, id) if *e == r.environment && *id == r.id)),
+            .any(|t| matches!(&t.focused().shows, Tab::Driven(e, id) if *e == r.environment && *id == r.id)),
     };
     if !shown {
         state.overlays.rename = None;
@@ -209,11 +193,6 @@ pub(crate) fn keep_rename(state: &mut ViewState) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use adroit_model::testing;
-
-    fn session(name: &str) -> Session {
-        testing::session("a").name(name).build()
-    }
 
     fn here() -> EnvironmentId {
         EnvironmentId::new("here")
@@ -231,7 +210,7 @@ mod tests {
 
     #[test]
     fn only_the_name_and_surface_that_started_editing_hold_the_input() {
-        let rename = Rename::of(&here(), &session("api"), Place::Tab);
+        let rename = Rename::of(&here(), "a", "api", Place::Tab);
         assert!(rename.is_for(&here(), "a", Place::Tab));
         assert!(!rename.is_for(&EnvironmentId::new("there"), "a", Place::Tab));
         assert!(!rename.is_for(&here(), "a", Place::Sidebar));
@@ -240,7 +219,7 @@ mod tests {
 
     #[test]
     fn finishing_an_old_field_cannot_submit_or_cancel_a_new_one() {
-        let mut editing = Some(Rename::of(&here(), &session("api"), Place::Tab));
+        let mut editing = Some(Rename::of(&here(), "a", "api", Place::Tab));
         assert!(Rename::take(&mut editing, &here(), "a", Place::Sidebar).is_none());
         assert!(editing.is_some());
         assert!(Rename::take(&mut editing, &here(), "other", Place::Tab).is_none());
@@ -250,7 +229,7 @@ mod tests {
 
     #[test]
     fn it_starts_from_the_name_shown_and_takes_the_one_typed() {
-        let mut r = Rename::of(&here(), &session("api-fix"), Place::Sidebar);
+        let mut r = Rename::of(&here(), "a", "api-fix", Place::Sidebar);
         assert_eq!(r.text, "api-fix");
         r.text = " ログイン修正 ".into();
         assert_eq!(r.name().as_deref(), Some("ログイン修正"));
@@ -258,7 +237,7 @@ mod tests {
 
     #[test]
     fn an_empty_or_unchanged_name_is_no_new_name() {
-        let mut r = Rename::of(&here(), &session("api"), Place::Sidebar);
+        let mut r = Rename::of(&here(), "a", "api", Place::Sidebar);
         assert_eq!(r.name(), None);
         r.text = " api ".into();
         assert_eq!(r.name(), None);

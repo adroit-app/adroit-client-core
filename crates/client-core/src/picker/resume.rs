@@ -3,16 +3,18 @@
 
 use std::path::{Path, PathBuf};
 
-use adroit_model::{EnvironmentId, Past};
+use adroit_model::naming::{fresh_name, label_from};
+use adroit_model::profile::ProfileId;
+use adroit_model::{AgentPermissions, EnvironmentId, Past};
 use adroit_protocol::{PastSight, WorkSnapshot};
 
 use super::fuzzy::{Query, best};
 use super::list::ListState;
 use super::{close, short};
 use crate::content::{self, Tab};
+use crate::driven::{self, DrivenView};
 use crate::effect::Effect;
 use crate::state::ViewState;
-use crate::tree::{self, nav};
 
 /// The most conversations the list draws at once.
 const ROWS: usize = 200;
@@ -30,8 +32,8 @@ pub struct Resume {
     pub list: ListState,
 }
 
-/// A conversation the list draws, with the session of this window that
-/// holds it, if one does.
+/// A conversation the list draws, with the session the server drives that
+/// goes on in it, if one does.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     pub past: Past,
@@ -59,7 +61,12 @@ impl Resume {
 /// The conversations listed for what the list shows, those its query
 /// answers to, best first; none while they are being read. Each is matched
 /// by its title and the directory it ran in as drawn, `home` written as `~`.
-pub fn rows(list: &Resume, home: &Path, work: Option<&WorkSnapshot>) -> Option<Vec<Row>> {
+pub fn rows(
+    list: &Resume,
+    home: &Path,
+    work: Option<&WorkSnapshot>,
+    driven: &DrivenView,
+) -> Option<Vec<Row>> {
     let pasts = work?.past.of(&list.sight())?;
     let query = Query::new(&list.list.query);
     let matched = best(
@@ -69,16 +76,18 @@ pub fn rows(list: &Resume, home: &Path, work: Option<&WorkSnapshot>) -> Option<V
         }),
         ROWS,
     );
-    let sessions = work.map(|w| w.tree.sessions()).unwrap_or_default();
     Some(
         matched
             .into_iter()
             .map(|p| Row {
                 past: p.clone(),
-                session: sessions
-                    .iter()
-                    .find(|s| s.agent == p.agent && s.session_id == p.id)
-                    .map(|s| s.id.clone()),
+                session: driven
+                    .of(&list.environment)
+                    .find(|d| {
+                        d.summary.agent == p.agent.key()
+                            && d.summary.conversation.as_deref() == Some(p.id.as_str())
+                    })
+                    .map(|d| d.summary.id.clone()),
             })
             .collect(),
     )
@@ -90,9 +99,11 @@ pub fn rows(list: &Resume, home: &Path, work: Option<&WorkSnapshot>) -> Option<V
 pub(super) fn open(state: &ViewState) -> Resume {
     let showing = state.content.showing();
     let environment = content::shown_environment(state);
-    let work = state.hosts.work(&environment);
     let session_dir = match &showing.tab {
-        Some(Tab::Session(_, id)) => nav::find(tree::listed(work), id).map(|(_, s)| s.cwd.clone()),
+        Some(Tab::Driven(environment, id)) => state
+            .driven
+            .get(environment, id)
+            .map(|d| PathBuf::from(&d.summary.dir)),
         _ => None,
     };
     let dir = session_dir.or_else(|| showing.place.map(|p| p.worktree));
@@ -104,30 +115,55 @@ pub(super) fn open(state: &ViewState) -> Resume {
     }
 }
 
-/// The row `at` chosen: the session that holds its conversation shown, or
-/// else the conversation resumed in a new session. The list closes either
-/// way.
+/// The row `at` chosen: the session that goes on in its conversation shown,
+/// or else the conversation resumed in a new session the server drives,
+/// with no prompt sent. The list closes either way.
 pub(super) fn choose(state: &mut ViewState, at: usize) -> Vec<Effect> {
     let view = &state.picker;
     let chosen = match &view.open {
-        Some(super::Picking::Resume(list)) => {
-            rows(list, &view.home, state.hosts.work(&list.environment))
-                .and_then(|mut r| (at < r.len()).then(|| r.swap_remove(at)))
-                .map(|row| (list.environment.clone(), row))
-        }
+        Some(super::Picking::Resume(list)) => rows(
+            list,
+            &view.home,
+            state.hosts.work(&list.environment),
+            &state.driven,
+        )
+        .and_then(|mut r| (at < r.len()).then(|| r.swap_remove(at)))
+        .map(|row| (list.environment.clone(), row)),
         _ => None,
     };
     let Some((environment, row)) = chosen else {
         return Vec::new();
     };
     close(&mut state.picker);
-    match row.session {
-        Some(id) => content::show_session(state, environment, id),
-        None => vec![Effect::Resume {
-            environment,
-            past: row.past,
-        }],
+    if let Some(id) = row.session {
+        return content::show_session(state, environment, id);
     }
+    let past = row.past;
+    let name = {
+        let names: Vec<&str> = state
+            .driven
+            .of(&environment)
+            .filter_map(|d| d.summary.name.as_deref())
+            .collect();
+        fresh_name(&label_from(&past.title), &names)
+    };
+    let starting = driven::Starting {
+        agent: past.agent.key().to_string(),
+        dir: past.cwd,
+        scratch: false,
+        name,
+        profile: ProfileId::builtin(past.agent),
+        model: None,
+        permissions: AgentPermissions::default(),
+        resume: Some(past.id),
+        prompt: None,
+    };
+    let (tab, mut effects) = driven::start(state, &environment, starting);
+    let Tab::Driven(_, id) = tab else {
+        unreachable!("a session the server drives is shown as one")
+    };
+    effects.extend(content::show_session(state, environment, id));
+    effects
 }
 
 #[cfg(test)]

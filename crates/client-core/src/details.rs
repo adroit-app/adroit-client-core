@@ -13,6 +13,8 @@ use adroit_model::{Requester, Session, State};
 use adroit_model::repository::{Change, Commit, DiffLine, Rev, Spot};
 use adroit_protocol::RepositoryRead;
 
+use crate::driven::Driven;
+
 pub use adroit_model::Note;
 
 mod environment;
@@ -110,27 +112,31 @@ pub fn overview_facts(
     out
 }
 
-/// What the overview says of what the session `s` started from, as
+/// What the overview says of what the session `shown` started from, as
 /// `settings` name it: its profile, with its agent, and the login it runs
-/// in.
-fn started_from_facts(s: &Session, settings: &crate::settings::Settings) -> Vec<Fact> {
+/// in; nothing for an agent the window does not know.
+fn started_from_facts(shown: &Driven, settings: &crate::settings::Settings) -> Vec<Fact> {
+    let (Some(agent), Some(profile)) = (shown.agent(), shown.profile()) else {
+        return Vec::new();
+    };
+    let found = settings.find_profile(&profile);
+    let home = found.as_ref().and_then(|p| p.home.clone());
+    let called = found.as_ref().map(|p| p.name.clone()).unwrap_or_default();
     vec![
         Fact::plain(
             "Agent setup",
-            settings.started_as(s.agent, &s.profile, s.home.as_deref(), &s.profile_name),
+            settings.started_as(agent, &profile, home.as_deref(), &called),
         ),
         Fact::plain(
             "Login",
-            crate::profiles::login_name(s.home.as_deref()).to_string(),
+            crate::profiles::login_name(home.as_deref()).to_string(),
         ),
     ]
 }
 
-/// What the overview's About says of the session `s`: the totals of its
-/// conversation, what it started from as `settings` name it, the
-/// `workspace` and `worktree` it works in, and its conversation's ID.
+/// What the overview's About says of the session `shown`: the totals of its
 pub fn about_facts(
-    s: &Session,
+    shown: &Driven,
     stats: &adroit_model::ConversationStats,
     settings: &crate::settings::Settings,
     workspace: Option<&Path>,
@@ -140,15 +146,20 @@ pub fn about_facts(
         .into_iter()
         .map(|(label, value)| Fact::plain(label, value))
         .collect();
-    out.extend(started_from_facts(s, settings));
+    out.extend(started_from_facts(shown, settings));
     if let Some(root) = workspace {
         out.push(Fact::plain("Workspace", root.display().to_string()));
     }
     if let Some(w) = worktree {
         out.push(Fact::plain("Worktree", w.display().to_string()));
     }
-    if !s.session_id.is_empty() {
-        out.push(Fact::plain("Conversation", s.session_id.clone()));
+    let conversation = shown
+        .summary
+        .conversation
+        .as_ref()
+        .or(shown.conversation.conversation.as_ref());
+    if let Some(conversation) = conversation.filter(|c| !c.is_empty()) {
+        out.push(Fact::plain("Conversation", conversation.clone()));
     }
     out
 }
@@ -348,8 +359,6 @@ pub fn shown_link(link: &Link, worktree: &Path, home: &Path) -> (String, String)
 /// Where an image of Resources came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
-    /// The console drew it: kept by its id, `width` by `height` pixels.
-    Console { id: u64, width: u32, height: u32 },
     /// The session came across the file at `path`.
     File { path: String, touch: Touch },
 }
@@ -367,17 +376,6 @@ pub struct Shot {
 }
 
 impl Shot {
-    pub fn console(id: u64, width: u32, height: u32, at_ms: u64, thumb: Option<Arc<str>>) -> Shot {
-        Shot {
-            // No path or address starts with a NUL, so no other row takes a
-            // drawn image's place.
-            key: format!("\0drawn {id:016x}"),
-            source: Source::Console { id, width, height },
-            at_ms: Some(at_ms),
-            thumb,
-        }
-    }
-
     pub fn file(path: &str, touch: Touch, at_ms: Option<u64>, thumb: Option<Arc<str>>) -> Shot {
         Shot {
             key: path.to_string(),
@@ -401,9 +399,6 @@ pub fn newest_first(mut shots: Vec<Shot>) -> Vec<Shot> {
 /// how the session came by it.
 pub fn shown_shot(shot: &Shot, worktree: &Path, home: &Path) -> (String, String) {
     match &shot.source {
-        Source::Console { width, height, .. } => {
-            (format!("Image {width} × {height}"), "drawn".to_string())
-        }
         Source::File { path, touch } => shown_link(&file_link(path, *touch), worktree, home),
     }
 }
@@ -1465,6 +1460,21 @@ mod tests {
     use adroit_model::testing::{SessionBuilder, session};
     use adroit_model::{Session, State, Wait};
 
+    use crate::testing::DrivenBuilder;
+
+    /// The session `summary` says, as the window holds it once its server
+    /// lists it.
+    fn listed(summary: DrivenBuilder) -> Driven {
+        let id = summary.clone().build().id;
+        let mut state = crate::state::ViewState::default();
+        crate::update::step(&mut state, crate::testing::drives([summary]));
+        state
+            .driven
+            .get(&crate::testing::here(), &id)
+            .cloned()
+            .expect("listed")
+    }
+
     fn process(pid: u32) -> adroit_model::Process {
         adroit_model::Process {
             key: format!("process-{pid}"),
@@ -1792,46 +1802,42 @@ mod tests {
             "[[profiles]]\nid = \"claude\"\nagent = \"claude\"\n[[profiles]]\nid = \"claude-work\"\nname = \"Claude Work\"\nagent = \"claude\"\nhome = \"/w\"\n",
         )
         .unwrap();
-        let shown = |s: &Session| -> Vec<(&str, String)> {
-            started_from_facts(s, &settings)
+        let shown = |s: DrivenBuilder| -> Vec<(&str, String)> {
+            started_from_facts(&listed(s), &settings)
                 .into_iter()
                 .map(|f| (f.label, f.value))
                 .collect()
         };
-        let work = session("s").profile("claude-work", Some("/w")).build();
         assert_eq!(
-            shown(&work),
+            shown(crate::testing::driven("s").profile("claude-work")),
             [
                 ("Agent setup", "Claude Code · Claude Work".to_string()),
                 ("Login", "This profile's own".to_string())
             ]
         );
-        let own = session("s").build();
         assert_eq!(
-            shown(&own),
+            shown(crate::testing::driven("s")),
             [
                 ("Agent setup", "Claude Code · claude".to_string()),
                 ("Login", "Your terminal's".to_string())
             ]
         );
-        // Its profile deleted since, by what it was called as it started.
-        let gone = session("s")
-            .profile("claude-old", Some("/o"))
-            .profile_name("Claude Old")
-            .build();
+        // Its profile deleted since, by the id its server names it by.
         assert_eq!(
-            shown(&gone),
+            shown(crate::testing::driven("s").profile("claude-old")),
             [
-                ("Agent setup", "Claude Code · Claude Old".to_string()),
-                ("Login", "This profile's own".to_string())
+                ("Agent setup", "Claude Code · claude-old".to_string()),
+                ("Login", "Your terminal's".to_string())
             ]
         );
+        // An agent this window does not know started from nothing it can name.
+        assert!(shown(crate::testing::driven("s").agent("unknown")).is_empty());
     }
 
     #[test]
     fn about_tells_the_totals_where_the_session_started_from_and_works_and_its_conversation() {
         let settings = crate::settings::Settings::default();
-        let s = session("s").session_id("c-1").build();
+        let s = listed(crate::testing::driven("s").conversation("c-1"));
         let got = about_facts(
             &s,
             &stats(),
@@ -1866,7 +1872,7 @@ mod tests {
         assert!(got.iter().all(|f| f.tone.is_none()));
         // Nothing reported, no workspace and no conversation yet.
         let bare = about_facts(
-            &session("s").session_id("").build(),
+            &listed(crate::testing::driven("s")),
             &adroit_model::ConversationStats::default(),
             &settings,
             None,
@@ -2565,8 +2571,8 @@ mod tests {
         assert_eq!(d.agent(), Some("toolu_1"));
     }
 
-    fn drawn(id: u64, at_ms: u64) -> Shot {
-        Shot::console(id, 64, 32, at_ms, None)
+    fn image(i: u64, at_ms: u64) -> Shot {
+        image_file(&format!("/w/{i}.png"), Some(at_ms))
     }
 
     fn image_file(path: &str, at_ms: Option<u64>) -> Shot {
@@ -2578,23 +2584,18 @@ mod tests {
         let got = newest_first(vec![
             image_file("/w/old.png", Some(1)),
             image_file("/w/when.png", None),
-            drawn(7, 5),
+            image_file("/w/mid.png", Some(5)),
             image_file("/w/new.png", Some(9)),
         ]);
         let keys: Vec<_> = got.iter().map(|s| s.key.as_str()).collect();
         assert_eq!(
             keys,
-            [
-                "/w/new.png",
-                drawn(7, 0).key.as_str(),
-                "/w/old.png",
-                "/w/when.png"
-            ]
+            ["/w/new.png", "/w/mid.png", "/w/old.png", "/w/when.png"]
         );
     }
 
     #[test]
-    fn an_image_shows_its_path_or_its_size_and_how_it_came_up() {
+    fn an_image_shows_its_path_and_how_it_came_up() {
         let row = |s: &Shot| shown_shot(s, Path::new("/w"), Path::new("/home/me"));
         assert_eq!(
             row(&Shot::file("/w/out/plot.png", Touch::Edited, None, None)),
@@ -2603,10 +2604,6 @@ mod tests {
         assert_eq!(
             row(&Shot::file("/home/me/a.jpg", Touch::Mentioned, None, None)),
             ("~/a.jpg".to_string(), "mentioned".to_string())
-        );
-        assert_eq!(
-            row(&drawn(1, 0)),
-            ("Image 64 × 32".to_string(), "drawn".to_string())
         );
     }
 
@@ -2621,7 +2618,7 @@ mod tests {
             ),
             link(LinkKind::Url, "https://a.dev", None, None),
         ];
-        let shots: Vec<Shot> = (0..3).map(|i| drawn(i, 10 - i)).collect();
+        let shots: Vec<Shot> = (0..3).map(|i| image(i, 10 - i)).collect();
         let none = HashSet::new();
         assert_eq!(
             resources(&l, &shots, &none, &none, 2),
@@ -2666,7 +2663,7 @@ mod tests {
 
     #[test]
     fn an_image_is_selected_apart_from_its_heading_and_opens_nothing_inside() {
-        let shots = [drawn(1, 2), image_file("/w/a.png", Some(1))];
+        let shots = [image(1, 2), image_file("/w/a.png", Some(1))];
         let none = HashSet::new();
         let list = Listing::Entries(resources(&[], &shots, &none, &none, 5));
         assert_eq!(list.heading(Group::Images), Some(0));
@@ -2677,7 +2674,7 @@ mod tests {
         assert_eq!(d.spot(), None);
         let moved = Listing::Entries(resources(
             &[],
-            &[drawn(9, 3), shots[0].clone(), shots[1].clone()],
+            &[image(9, 3), shots[0].clone(), shots[1].clone()],
             &none,
             &none,
             5,

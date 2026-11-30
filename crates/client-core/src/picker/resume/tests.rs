@@ -1,27 +1,32 @@
 use adroit_model::{Agent, Key};
-use adroit_protocol::{PastChange, Request};
+use adroit_protocol::{PastChange, Request, SessionRequest};
 
 use super::*;
 use crate::msg::Msg;
 use crate::scenario::Scenario;
-use crate::testing::{listing, session, session_tab};
+use crate::testing::{driven, drives, session_tab};
 
 const HOME: &str = "/Users/me";
 
 fn window() -> Scenario {
-    Scenario::new().send(Msg::Opened {
-        home: HOME.into(),
-        environment: crate::testing::here(),
-    })
+    Scenario::new()
+        .send(Msg::Opened {
+            home: HOME.into(),
+            environment: crate::testing::here(),
+        })
+        .event(crate::testing::snapshot())
 }
 
 /// The rows the list draws; none while they are read.
 fn drawn(run: &Scenario) -> Option<Vec<Row>> {
     let view = &run.state().picker;
     match &view.open {
-        Some(super::super::Picking::Resume(list)) => {
-            rows(list, &view.home, run.state().hosts.work(&list.environment))
-        }
+        Some(super::super::Picking::Resume(list)) => rows(
+            list,
+            &view.home,
+            run.state().hosts.work(&list.environment),
+            &run.state().driven,
+        ),
         _ => None,
     }
 }
@@ -85,10 +90,27 @@ fn titles(run: &Scenario) -> Vec<String> {
         .collect()
 }
 
-/// A window showing the session `a`, which runs in `/r/src`.
+/// What `effects` send to sessions the server drives, each by the
+/// environment of its session.
+fn started(effects: &[Effect]) -> Vec<(EnvironmentId, SessionRequest)> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Drive {
+                environment,
+                request,
+                ..
+            } => Some((environment.clone(), request.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A window showing the session `a` the server drives, which goes on in
+/// the conversation `conv-a` of Claude Code in `/r/src`.
 fn showing_a() -> Scenario {
     window()
-        .event(listing([session("a").cwd("/r/src").session_id("conv-a")]))
+        .send(drives([driven("a").dir("/r/src").conversation("conv-a")]))
         .send(Msg::ShowSession(crate::testing::here(), "a".into()))
 }
 
@@ -173,7 +195,8 @@ fn a_directory_is_matched_as_drawn_with_home_as_a_tilde() {
 }
 
 #[test]
-fn choosing_a_conversation_no_session_holds_resumes_it_and_closes_the_list() {
+fn choosing_a_conversation_no_session_goes_on_in_starts_one_on_it_with_no_prompt_and_closes_the_list()
+ {
     let chosen = past(Agent::Codex, "019f", "/r/src", "review the API");
     let run = showing_a()
         .send(Msg::ResumeOpen)
@@ -183,19 +206,43 @@ fn choosing_a_conversation_no_session_holds_resumes_it_and_closes_the_list() {
         ))
         .send(key("ArrowDown", false))
         .send(key("Enter", false));
-    assert!(run.last_effects().contains(&Effect::Resume {
-        environment: crate::testing::here(),
-        past: chosen,
-    }));
+    let requests = started(run.last_effects());
+    assert!(
+        matches!(
+            requests.as_slice(),
+            [(environment, SessionRequest::Start {
+                agent,
+                dir,
+                resume: Some(resume),
+                name: Some(_),
+                profile: Some(profile),
+                ..
+            })] if *environment == crate::testing::here()
+                && agent == "codex"
+                && dir == "/r/src"
+                && *resume == chosen.id
+                && profile == "codex"
+        ),
+        "{requests:?}"
+    );
     assert!(run.state().picker.open.is_none());
+    let Some(Tab::Driven(_, id)) = run.state().content.showing().tab else {
+        panic!("{:?}", run.state().content.showing());
+    };
+    let shown = run
+        .state()
+        .driven
+        .get(&crate::testing::here(), &id)
+        .unwrap();
+    assert_eq!(shown.summary.conversation.as_deref(), Some("019f"));
 }
 
 #[test]
 fn choosing_a_conversation_a_session_here_holds_shows_that_session() {
     let run = window()
-        .event(listing([
-            session("a").cwd("/r/src").session_id("conv-a"),
-            session("b").cwd("/r/src").session_id("conv-b"),
+        .send(drives([
+            driven("a").dir("/r/src").conversation("conv-a"),
+            driven("b").dir("/r/src").conversation("conv-b"),
         ]))
         .send(Msg::ShowSession(crate::testing::here(), "a".into()))
         .send(Msg::ResumeOpen)
@@ -206,11 +253,7 @@ fn choosing_a_conversation_a_session_here_holds_shows_that_session() {
     let got = drawn(&run).unwrap();
     assert_eq!(got[0].session.as_deref(), Some("b"));
     let run = run.send(Msg::PickerChoose(0));
-    assert!(
-        !run.last_effects()
-            .iter()
-            .any(|e| matches!(e, Effect::Resume { .. }))
-    );
+    assert!(started(run.last_effects()).is_empty());
     assert_eq!(run.state().content.showing().tab, Some(session_tab("b")));
 }
 
@@ -244,9 +287,9 @@ fn the_cursor_goes_round_the_rows_and_a_row_past_them_chooses_nothing() {
 
 #[test]
 fn another_environment_s_tab_lists_and_resumes_the_conversations_kept_there() {
-    use crate::testing::{shows_there, there};
+    use crate::testing::{drives_there, there};
     let chosen = past(Agent::Claude, "t1", "/t", "kept there");
-    let run = shows_there(window(), [session("b").cwd("/t")])
+    let run = drives_there(window(), [driven("b").dir("/t")])
         .send(Msg::ShowSession(there(), "b".into()))
         .send(Msg::ResumeOpen);
     let past_watched = |environment| {
@@ -260,8 +303,13 @@ fn another_environment_s_tab_lists_and_resumes_the_conversations_kept_there() {
     let run = run
         .tell_from(there(), pasts(Some("/t"), vec![chosen.clone()]))
         .send(key("Enter", false));
-    assert!(run.last_effects().contains(&Effect::Resume {
-        environment: there(),
-        past: chosen,
-    }));
+    assert!(
+        matches!(
+            started(run.last_effects()).as_slice(),
+            [(environment, SessionRequest::Start { resume: Some(resume), .. })]
+                if *environment == there() && *resume == chosen.id
+        ),
+        "{:?}",
+        run.last_effects()
+    );
 }

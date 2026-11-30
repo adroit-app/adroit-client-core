@@ -40,8 +40,6 @@ pub struct Shown {
     pub open: bool,
     /// The account whose usage the panel shows, when what is shown has one.
     pub usage: Option<Account>,
-    /// The images the shown session's console drew.
-    pub drawn: Vec<Shot>,
     pub settings: DetailsSettings,
     /// What the overview's About says of the session shown.
     pub about: Vec<Fact>,
@@ -66,13 +64,6 @@ impl Shown {
     pub fn surface(&self) -> Surface {
         self.layout.surface(self.subject())
     }
-}
-
-/// What the window tells the details panel of what it shows, beyond the
-/// session and the worktree the tree follows.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Told {
-    pub drawn: Vec<Shot>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -211,12 +202,6 @@ pub fn is_folded(details: &Details, group: Group) -> bool {
     placed_folded(details, group) != details.toggled.contains(&group)
 }
 
-/// The window told the panel `told`.
-pub(crate) fn tell(details: &mut Details, told: Told) -> Vec<Effect> {
-    details.shown.drawn = told.drawn;
-    Vec::new()
-}
-
 /// The panel shows the usage of `account`, the one the prompt of `tab` goes
 /// to, for a session or a draft whose agent the host says has usage limits;
 /// none otherwise.
@@ -226,7 +211,7 @@ pub(crate) fn follow_usage(
     account: Account,
     facts: Option<&AgentFacts>,
 ) {
-    let shows = matches!(tab, Some(Tab::Session(_, _) | Tab::Draft { .. }))
+    let shows = matches!(tab, Some(Tab::Driven(_, _) | Tab::Draft { .. }))
         && facts.is_some_and(|f| f.usage_limits);
     let usage = shows.then_some(account);
     if details.shown.usage != usage {
@@ -281,7 +266,7 @@ pub(crate) fn follow(details: &mut Details, showing: &Showing) {
     // A file or an image opened from the panel leaves it on the session
     // it came from, so the next one can be picked.
     let session = match &showing.tab {
-        Some(Tab::Session(_, id) | Tab::Drawn { session: id, .. }) => Some(id.clone()),
+        Some(Tab::Driven(_, id)) => Some(id.clone()),
         Some(Tab::Viewer(_, _)) if worktree == details.shown.worktree => {
             details.shown.session.clone()
         }
@@ -672,12 +657,7 @@ fn fold(details: &mut Details, group: Group, shut: bool) {
 fn used(details: &Details, entry: &Entry, how: Use) -> Vec<Effect> {
     match entry {
         Entry::Link(link) => use_link(link, how, &details.shown.environment),
-        Entry::Image(shot) => use_shot(
-            shot,
-            how,
-            &details.shown.environment,
-            details.shown.session.as_deref(),
-        ),
+        Entry::Image(shot) => use_shot(shot, how, &details.shown.environment),
         Entry::Session(r) => use_related(r, how, &details.shown.environment),
         Entry::Requester(r) => use_requester(r, how, details),
         Entry::Process(p) => copied(how, &p.command, "Copied the process command".into()),
@@ -794,42 +774,25 @@ fn use_related(related: &Related, how: Use, environment: &EnvironmentId) -> Vec<
 }
 
 /// Show `shot` in the content where `how` says, a file in its viewer, or copy
-/// or reveal its file as one of the files of Resources is. A drawn image is
-/// the console's of `session`, both of `environment`.
-fn use_shot(
-    shot: &Shot,
-    how: Use,
-    environment: &EnvironmentId,
-    session: Option<&str>,
-) -> Vec<Effect> {
+/// or reveal its file as one of the files of Resources is, of `environment`.
+fn use_shot(shot: &Shot, how: Use, environment: &EnvironmentId) -> Vec<Effect> {
     match (&shot.source, how) {
-        (_, Use::Open(how)) => shot_tab(shot, environment, session)
-            .map(|thing| match how {
+        (_, Use::Open(how)) => {
+            let thing = shot_tab(shot, environment);
+            vec![match how {
                 Opening::Existing => Effect::Lightbox(thing),
                 how => Effect::Show { thing, how },
-            })
-            .into_iter()
-            .collect(),
-        (Source::Console { .. }, Use::Copy) => {
-            vec![Effect::Notice("A drawn image has no file to copy".into())]
+            }]
         }
-        (Source::Console { .. }, Use::Reveal) => Vec::new(),
         (Source::File { path, touch }, how) => use_link(&file_link(path, *touch), how, environment),
     }
 }
 
-/// What shows `shot` in the content: a file in its viewer, or the drawn image
-/// of `session`'s console, both of `environment`.
-fn shot_tab(shot: &Shot, environment: &EnvironmentId, session: Option<&str>) -> Option<Tab> {
+/// What shows `shot` in the content: its file in its viewer, of
+/// `environment`.
+fn shot_tab(shot: &Shot, environment: &EnvironmentId) -> Tab {
     match &shot.source {
-        Source::Console { id, width, height } => session.map(|session| Tab::Drawn {
-            environment: environment.clone(),
-            session: session.to_owned(),
-            id: *id,
-            width: *width,
-            height: *height,
-        }),
-        Source::File { path, .. } => Some(Tab::Viewer(environment.clone(), path.into())),
+        Source::File { path, .. } => Tab::Viewer(environment.clone(), path.into()),
     }
 }
 
@@ -840,13 +803,14 @@ pub fn images(details: &Details, work: Option<&WorkSnapshot>, local: bool) -> Ve
     let read = session_read(details, work);
     let empty = Links::default();
     let links = read.and_then(|r| r.links.as_ref()).unwrap_or(&empty);
-    let mut shots = shots(&details.shown.drawn, links, read);
+    if !local {
+        return Vec::new();
+    }
+    let mut shots = shots(links, read);
     shots.truncate(details.shown.settings.links_kept);
-    let session = details.shown.session.as_deref();
     shots
         .iter()
-        .filter(|s| local || matches!(s.source, Source::Console { .. }))
-        .filter_map(|s| shot_tab(s, &details.shown.environment, session))
+        .map(|s| shot_tab(s, &details.shown.environment))
         .collect()
 }
 
@@ -923,9 +887,12 @@ fn rows_of(
         }
         _ => {}
     }
-    let Some(shown) = shown_session(details, work) else {
+    if details.shown.session.is_none() {
         return Vec::new();
-    };
+    }
+    // A session the server drives is listed apart from the tree, so what
+    // the tree tells of the sessions around one is told of none of them.
+    let shown = shown_session(details, work);
     let read = session_read(details, work);
     let empty = Links::default();
     let links = read.and_then(|r| r.links.as_ref()).unwrap_or(&empty);
@@ -933,7 +900,9 @@ fn rows_of(
         let sessions: Vec<&Session> = work
             .map(|w| w.tree.tree().sessions().map(|(_, s)| s).collect())
             .unwrap_or_default();
-        related(shown, &sessions, &links.peers)
+        shown
+            .map(|shown| related(shown, &sessions, &links.peers))
+            .unwrap_or_default()
     };
     let links_of = |group: Group| -> Vec<Entry> {
         let rows: Vec<Link> = links.rows().cloned().collect();
@@ -955,7 +924,8 @@ fn rows_of(
         Component::Timelines => {
             let tree = work.map(|w| w.tree.tree());
             let others = tree
-                .map(|t| in_scope(shown, t, &links.peers, placed.scope()))
+                .zip(shown)
+                .map(|(t, shown)| in_scope(shown, t, &links.peers, placed.scope()))
                 .unwrap_or_default();
             let row = |s: &Session| {
                 let read = work.and_then(|w| w.details.sessions.get(&s.id));
@@ -967,7 +937,8 @@ fn rows_of(
             let mut rows: Vec<(SessionTree, Timeline)> =
                 others.into_iter().filter_map(row).collect();
             rows.sort_by_key(|(r, _)| std::cmp::Reverse(r.card.started_ms));
-            let rows: Vec<(SessionTree, Timeline)> = row(shown).into_iter().chain(rows).collect();
+            let rows: Vec<(SessionTree, Timeline)> =
+                shown.and_then(row).into_iter().chain(rows).collect();
             session_timelines(rows, &folded, opened, first(usize::MAX))
         }
         Component::Running => {
@@ -1056,7 +1027,7 @@ fn rows_of(
             grouped(Group::Prompts, rows, &folded, opened, first(d.links_shown))
         }
         Component::Images => {
-            let mut shots = shots(&details.shown.drawn, links, read);
+            let mut shots = shots(links, read);
             shots.truncate(d.links_kept);
             let rows = shots.into_iter().map(Entry::Image).collect();
             grouped(Group::Images, rows, &folded, opened, first(d.links_shown))
@@ -1172,14 +1143,14 @@ pub fn log(details: &Details, work: Option<&WorkSnapshot>) -> Option<View> {
     Some(View::of(worktree.clone(), read.clone()))
 }
 
-/// The images: what the console `drawn`, and the image files of `links`
-/// there are small copies of in `read`, newest first.
-fn shots(drawn: &[Shot], links: &Links, read: Option<&SessionRead>) -> Vec<Shot> {
+/// The images: the image files of `links` there are small copies of in
+/// `read`, newest first.
+fn shots(links: &Links, read: Option<&SessionRead>) -> Vec<Shot> {
     let files = links.images.iter().filter_map(|f| {
         let thumb = read?.thumbs.get(&f.path)?;
         Some(Shot::file(&f.path, f.touch, f.at_ms, thumb.clone()))
     });
-    newest_first(drawn.iter().cloned().chain(files).collect())
+    newest_first(files.collect())
 }
 
 /// What was read of the worktree shown for the row opened: a change's files
@@ -1205,9 +1176,15 @@ pub fn list(details: &Details, work: Option<&WorkSnapshot>) -> Option<Listing> {
 /// What the conversation of the session shown says of itself, while it is
 /// the conversation it goes on in.
 pub fn stats(details: &Details, work: Option<&WorkSnapshot>) -> Option<ConversationStats> {
-    let shown = shown_session(details, work)?;
     let conversation = session_read(details, work)?.conversation.as_ref()?;
-    (conversation.id == shown.session_id).then(|| conversation.stats.clone())
+    goes_on_in(details, work, &conversation.id).then(|| conversation.stats.clone())
+}
+
+/// Whether `conversation` is the one the session shown goes on in: the one
+/// the tree says, or, for a session the server drives, whichever the host
+/// read for it.
+fn goes_on_in(details: &Details, work: Option<&WorkSnapshot>, conversation: &str) -> bool {
+    shown_session(details, work).is_none_or(|s| s.session_id == conversation)
 }
 
 /// The gauges of the agent's usage: how full the shown conversation's
@@ -1223,11 +1200,10 @@ pub fn usage(details: &Details, work: Option<&WorkSnapshot>, now_ms: u64) -> Vec
         _ => Vec::new(),
     };
     let context = stats(details, work).and_then(|stats| {
-        let shown = shown_session(details, work)?;
         let asked = session_read(details, work)?
             .context
             .as_ref()
-            .filter(|c| c.conversation == shown.session_id)
+            .filter(|c| goes_on_in(details, work, &c.conversation))
             .map(|c| c.context);
         context_gauge(&ConversationStats {
             context: stats.context.or(asked),
@@ -1607,7 +1583,7 @@ pub(crate) mod tests {
     fn shown(id: Option<&str>, worktree: Option<&str>) -> Msg {
         match id {
             Some(id) => Msg::Show {
-                thing: Tab::Session(here(), id.into()),
+                thing: Tab::Driven(here(), id.into()),
                 place: worktree.map(|w| Place::at(&here(), w)),
                 how: None,
             },
@@ -1625,10 +1601,6 @@ pub(crate) mod tests {
                 usage_limits: limits,
             }],
         }
-    }
-
-    fn told(told: Told) -> Msg {
-        Msg::DetailsShown(Box::new(told))
     }
 
     fn link(kind: LinkKind, target: &str) -> Link {
@@ -1686,10 +1658,10 @@ pub(crate) mod tests {
 
     #[test]
     fn another_environment_s_tab_has_its_details_read_by_that_environment_s_host() {
-        use crate::testing::{shows_there, there};
+        use crate::testing::{driven, drives_there, there};
         let run = scenario().event(snapshot().listed(listing()));
         let run =
-            shows_there(run, [session("b").cwd("/t")]).send(Msg::ShowSession(there(), "b".into()));
+            drives_there(run, [driven("b").dir("/t")]).send(Msg::ShowSession(there(), "b".into()));
         let watched_by = |environment: &EnvironmentId| {
             run.state()
                 .hosts
@@ -1966,21 +1938,24 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn resources_list_drawn_images_of_the_session_shown_after_its_artifacts() {
+    fn resources_list_the_images_of_the_session_shown_after_its_artifacts() {
         let links = Links {
             artifacts: vec![link(LinkKind::Artifact, "https://claude.ai/artifact/a")],
             urls: vec![link(LinkKind::Url, "https://a.dev")],
+            images: vec![adroit_model::links::ImageFile {
+                path: "/w/plot.png".into(),
+                touch: Touch::Edited,
+                at_ms: Some(5),
+            }],
             ..Default::default()
         };
+        let read_now = SessionRead {
+            thumbs: BTreeMap::from([("/w/plot.png".to_string(), None)]),
+            ..with_links(links)
+        };
         let run = scenario()
-            .event(work(read("s1", with_links(links))))
-            .send_all([
-                shown(Some("s1"), None),
-                Msg::DetailsTab(RESOURCES),
-                told(Told {
-                    drawn: vec![Shot::console(1, 1, 1, 5, None)],
-                }),
-            ]);
+            .event(work(read("s1", read_now)))
+            .send_all([shown(Some("s1"), None), Msg::DetailsTab(RESOURCES)]);
         let Some(Listing::Entries(entries)) = entries_of(&run) else {
             panic!("no entries");
         };
@@ -2017,44 +1992,34 @@ pub(crate) mod tests {
             ]),
             ..Default::default()
         };
-        let got = shots(
-            &[Shot::console(9, 2, 2, 2, None)],
-            read_now.links.as_ref().unwrap(),
-            Some(&read_now),
-        );
+        let got = shots(read_now.links.as_ref().unwrap(), Some(&read_now));
         assert_eq!(
             got.iter()
                 .map(|s| (s.at_ms, s.thumb.clone()))
                 .collect::<Vec<_>>(),
-            [(Some(3), None), (Some(2), None), (Some(1), Some(thumb))]
+            [(Some(3), None), (Some(1), Some(thumb))]
         );
     }
 
     #[test]
-    fn the_console_s_images_and_the_files_run_newest_first_together() {
-        let file = |path: &str, at_ms: Option<u64>| adroit_model::links::ImageFile {
-            path: path.into(),
-            touch: Touch::Read,
-            at_ms,
-        };
-        let thumb: Arc<str> = "data:image/png;base64,AA==".into();
-        // A file gone has no small copy, and is not listed.
-        let read_now = SessionRead {
-            links: Some(Links {
-                images: vec![file("/w/a.png", Some(9)), file("/w/b.png", None)],
-                ..Default::default()
-            }),
-            thumbs: BTreeMap::from([("/w/a.png".to_string(), Some(thumb))]),
+    fn a_session_the_server_drives_shows_what_was_read_under_its_id_though_the_tree_lists_none() {
+        let links = Links {
+            urls: vec![link(LinkKind::Url, "https://a.dev")],
             ..Default::default()
         };
-        let got = shots(
-            &[Shot::console(1, 2, 2, 5, None)],
-            read_now.links.as_ref().unwrap(),
-            Some(&read_now),
+        let run = scenario()
+            .event(snapshot().details(read("d1", with_links(links))))
+            .send(crate::testing::drives([crate::testing::driven("d1")]))
+            .send_all([shown(Some("d1"), None), Msg::DetailsTab(RESOURCES)]);
+        assert_eq!(run.state().details.shown.session.as_deref(), Some("d1"));
+        let Some(Listing::Entries(entries)) = entries_of(&run) else {
+            panic!("no entries");
+        };
+        assert!(
+            entries
+                .iter()
+                .any(|e| matches!(e, Entry::Link(l) if l.target == "https://a.dev"))
         );
-        assert_eq!(got.len(), 2);
-        assert_eq!(got[0].at_ms, Some(9));
-        assert_eq!(got[1].at_ms, Some(5));
     }
 
     #[test]
@@ -2724,7 +2689,7 @@ pub(crate) mod tests {
                 details.shown.usage
             };
             for tab in [
-                Tab::Session(here(), "session".into()),
+                Tab::Driven(here(), "session".into()),
                 Tab::Draft {
                     environment: here(),
                     worktree: "/project".into(),
@@ -2750,6 +2715,9 @@ pub(crate) mod tests {
     fn about_is_folded_until_unfolded_and_copies_the_fact_selected() {
         let run = scenario()
             .event(work(read("a", SessionRead::default())))
+            .send(crate::testing::drives([
+                crate::testing::driven("a").dir("/w")
+            ]))
             .send(shown(Some("a"), Some("/w")));
         let Some(Listing::Entries(entries)) = entries_of(&run) else {
             panic!("no entries");
@@ -2847,44 +2815,39 @@ pub(crate) mod tests {
         }
     }
 
-    /// Resources of `a` listing an image its console drew and, older, an
-    /// image file: rows Images heading, the drawn one, the file.
+    /// Resources of `a` listing an image file and, older, another: rows
+    /// Images heading, the newer, the older.
     pub(crate) fn with_images() -> Scenario {
+        let image = |path: &str, at_ms| adroit_model::links::ImageFile {
+            path: path.into(),
+            touch: Touch::Edited,
+            at_ms: Some(at_ms),
+        };
         let read_now = SessionRead {
             links: Some(Links {
-                images: vec![adroit_model::links::ImageFile {
-                    path: "/w/plot.png".into(),
-                    touch: Touch::Edited,
-                    at_ms: Some(1),
-                }],
+                images: vec![image("/w/plot.png", 1), image("/w/chart.png", 5)],
                 ..Default::default()
             }),
-            thumbs: BTreeMap::from([("/w/plot.png".to_string(), None)]),
+            thumbs: BTreeMap::from([
+                ("/w/plot.png".to_string(), None),
+                ("/w/chart.png".to_string(), None),
+            ]),
             ..Default::default()
         };
-        scenario().event(work(read("a", read_now))).send_all([
-            shown(Some("a"), Some("/w")),
-            Msg::DetailsTab(RESOURCES),
-            told(Told {
-                drawn: vec![Shot::console(7, 64, 32, 5, None)],
-            }),
-        ])
+        scenario()
+            .event(work(read("a", read_now)))
+            .send_all([shown(Some("a"), Some("/w")), Msg::DetailsTab(RESOURCES)])
     }
 
-    pub(crate) fn drawn_tab() -> Tab {
-        Tab::Drawn {
-            environment: here(),
-            session: "a".into(),
-            id: 7,
-            width: 64,
-            height: 32,
-        }
+    /// The newer image of [`with_images`] in its viewer.
+    pub(crate) fn chart_tab() -> Tab {
+        Tab::Viewer(here(), "/w/chart.png".into())
     }
 
     #[test]
     fn opening_an_image_looks_at_it_in_the_lightbox() {
         for (keys, thing) in [
-            (vec![Key::Down, Key::Open], drawn_tab()),
+            (vec![Key::Down, Key::Open], chart_tab()),
             (
                 vec![Key::Last, Key::Open],
                 Tab::Viewer(here(), "/w/plot.png".into()),
@@ -2897,12 +2860,12 @@ pub(crate) mod tests {
 
     #[test]
     fn opening_an_image_in_a_split_or_a_tab_shows_it_in_the_content() {
-        let (drawn, file) = (drawn_tab(), Tab::Viewer(here(), "/w/plot.png".into()));
+        let (chart, file) = (chart_tab(), Tab::Viewer(here(), "/w/plot.png".into()));
         // (keys, what is shown, how)
         let cases = [
             (
                 vec![Key::Down, Key::OpenIn(Opening::Split(Axis::Row))],
-                &drawn,
+                &chart,
                 Opening::Split(Axis::Row),
             ),
             (
@@ -2931,8 +2894,8 @@ pub(crate) mod tests {
 
     #[test]
     fn a_click_on_an_image_looks_at_it_in_the_lightbox() {
-        let (drawn, file) = (drawn_tab(), Tab::Viewer(here(), "/w/plot.png".into()));
-        for (at, thing) in [(1, drawn), (2, file)] {
+        let (chart, file) = (chart_tab(), Tab::Viewer(here(), "/w/plot.png".into()));
+        for (at, thing) in [(1, chart), (2, file)] {
             let run = with_images().send(Msg::DetailsClick(at));
             assert_eq!(local(&run), [Effect::Lightbox(thing.clone())], "{thing:?}");
         }
@@ -2945,10 +2908,10 @@ pub(crate) mod tests {
         let work = run.state().hosts.work(&here());
         assert_eq!(
             images(&run.state().details, work, true),
-            [drawn_tab(), file]
+            [chart_tab(), file]
         );
         // A work machine's files are read on this computer by no viewer.
-        assert_eq!(images(&run.state().details, work, false), [drawn_tab()]);
+        assert!(images(&run.state().details, work, false).is_empty());
     }
 
     #[test]
@@ -2973,7 +2936,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_panel_stays_on_the_session_while_one_of_its_images_is_shown() {
-        for thing in [drawn_tab(), Tab::Viewer(here(), "/w/plot.png".into())] {
+        for thing in [chart_tab(), Tab::Viewer(here(), "/w/plot.png".into())] {
             let run = with_images().send(Msg::Show {
                 thing: thing.clone(),
                 place: None,
@@ -3269,7 +3232,10 @@ pub(crate) mod tests {
         follow_selected(&mut details, Some(&Item::Environment(here())));
         assert_eq!(details.shown.subject(), Subject::Environment);
         assert_eq!(details.drill.tab(), 0);
-        follow_selected(&mut details, Some(&Item::Session(here(), "a".into())));
+        follow_selected(
+            &mut details,
+            Some(&Item::Driven(here(), "/w".into(), "a".into())),
+        );
         assert_eq!(details.shown.subject(), Subject::Session);
         assert_eq!(details.drill.tab(), AGENTS);
     }

@@ -1,7 +1,7 @@
 use crate::testing::here;
 use std::collections::BTreeSet;
 
-use adroit_model::{TerminalProgram, Wait};
+use adroit_model::TerminalProgram;
 use adroit_protocol::Request;
 
 use super::*;
@@ -12,7 +12,7 @@ use crate::chrome::panels::layout::Side;
 use crate::msg::Msg;
 use crate::scenario::Scenario;
 use crate::testing::{
-    SessionBuilder, listed, listing, patch, session, session_tab, shell, show, shows_there,
+    DrivenBuilder, driven, drives, drives_there, listed, patch, session_tab, shell, show, show_in,
     snapshot, there,
 };
 use crate::tree::nav::Item;
@@ -53,71 +53,18 @@ fn opened_with(windows: &Content<Tab>) -> Msg {
 
 /// The window as it stands once the first listing came: what it kept
 /// had its chance to come back.
-fn listed_with(sessions: impl IntoIterator<Item = SessionBuilder>) -> Scenario {
-    Scenario::new().send(opened(None)).event(listing(sessions))
-}
-
-fn live(ids: &[&str]) -> Msg {
-    Msg::PanesLive(ids.iter().map(|id| (here(), id.to_string())).collect())
-}
-
-#[test]
-fn a_window_follows_its_session_once_it_is_taken_over() {
-    let own = session("own").cwd("/r").session_id("pid-1");
-    let run = listed_with([session("pid-1").cwd("/r")])
-        .send(show(session_tab("pid-1")))
-        .event(patch(2).listed(listed().session(own)));
-    assert_eq!(shown(&run), [Tab::Session(here(), "own".into())]);
-}
-
-#[test]
-fn a_session_that_ends_gives_its_windows_up_and_is_said_to_have_ended() {
-    let run = listed_with([session("a").cwd("/r"), session("b").cwd("/r")])
-        .send(show(session_tab("a")))
-        .event(patch(2).listed(listed().session(session("b").cwd("/r"))));
-    // The worktree's first session shows once nothing else is open.
-    assert_eq!(shown(&run), [Tab::Session(here(), "b".into())]);
-    assert_eq!(
-        run.state().chrome.status.line.as_deref(),
-        Some("a-name ended")
-    );
-}
-
-#[test]
-fn a_session_live_here_stays_though_it_is_not_listed() {
-    // (what holds it, whether it stays shown)
-    let cases: Vec<(Vec<Msg>, bool)> = vec![(vec![], false), (vec![live(&["a"])], true)];
-    for (held, stays) in cases {
-        let run = listed_with([session("a").cwd("/r")])
-            .send(show(session_tab("a")))
-            .send_all(held.clone())
-            .event(patch(2).listed(listed()));
-        assert_eq!(
-            shown(&run).contains(&Tab::Session(here(), "a".into())),
-            stays,
-            "{held:?}"
-        );
-    }
-}
-
-#[test]
-fn a_session_no_longer_live_is_given_up_and_said_to_have_ended_once_told() {
-    let run = listed_with([session("a").cwd("/r")])
-        .send(show(session_tab("a")))
-        .send(live(&["a"]))
-        .event(patch(2).listed(listed()));
-    assert_eq!(shown(&run), [Tab::Session(here(), "a".into())]);
-    let gone = run.send(live(&[]));
-    assert_eq!(shown(&gone), Vec::<Tab>::new());
-    assert_eq!(
-        gone.state().chrome.status.line.as_deref(),
-        Some("a-name ended")
-    );
+fn listed_with(sessions: impl IntoIterator<Item = DrivenBuilder>) -> Scenario {
+    Scenario::new()
+        .send(opened(None))
+        .event(snapshot().listed(listed()))
+        .send(drives(sessions))
 }
 
 #[test]
 fn the_panes_kept_are_those_of_what_a_new_listing_lists() {
-    let run = listed_with([session("a").cwd("/r")]);
+    let run = Scenario::new()
+        .send(opened(None))
+        .event(snapshot().listed(listed().terminal(shell(7, "/r"))));
     let kept = run
         .last_effects()
         .iter()
@@ -128,12 +75,11 @@ fn the_panes_kept_are_those_of_what_a_new_listing_lists() {
         kept,
         [Effect::KeepPanes {
             environment: here(),
-            sessions: BTreeSet::from(["a".to_string()]),
-            terminals: BTreeSet::new(),
+            terminals: BTreeSet::from([7]),
         }]
     );
     // A pane started since the listing stays until the host lists anew.
-    let told = run.send(live(&["new"]));
+    let told = run.send(show(Tab::Terminal(here(), 8)));
     assert!(
         !told
             .last_effects()
@@ -144,27 +90,29 @@ fn the_panes_kept_are_those_of_what_a_new_listing_lists() {
 
 #[test]
 fn the_tab_kept_from_the_last_run_comes_back_once_listed() {
-    let a = Tab::Session(here(), "a".into());
+    let a = Tab::Terminal(here(), 1);
     // (opened before the listing, what shows after it)
     let cases = [
         (None, Some(a.clone())),
         (
-            Some(Tab::Session(here(), "b".into())),
-            Some(Tab::Session(here(), "b".into())),
+            Some(Tab::Terminal(here(), 2)),
+            Some(Tab::Terminal(here(), 2)),
         ),
     ];
     for (before, after) in cases {
         let run = Scenario::new()
             .send(opened(Some(a.clone())))
             .send_all(before.clone().map(show))
-            .event(listing([session("a"), session("b")]));
+            .event(
+                snapshot().listed(
+                    listed()
+                        .terminal(shell(1, "/r/a"))
+                        .terminal(shell(2, "/r/b")),
+                ),
+            );
         assert_eq!(active(&run), after, "{before:?}");
         if before.is_none() {
             assert_eq!(run.state().content.place, place("/r/a"));
-            assert_eq!(
-                run.state().tree.selected,
-                Some(Item::Gathered(Box::new(Item::Session(here(), "a".into()))))
-            );
         }
     }
 }
@@ -172,7 +120,7 @@ fn the_tab_kept_from_the_last_run_comes_back_once_listed() {
 #[test]
 fn a_content_kept_before_environments_comes_back_in_the_window_s_environment() {
     let here = EnvironmentId::new("here");
-    let earlier = r#"{"tabs":[{"root":{"window":"session:a"},"focus":0}],"current":0}"#;
+    let earlier = r#"{"tabs":[{"root":{"window":"terminal:7"},"focus":0}],"current":0}"#;
     let run = Scenario::new()
         .send(Msg::Opened {
             home: "/home".into(),
@@ -182,30 +130,24 @@ fn a_content_kept_before_environments_comes_back_in_the_window_s_environment() {
             kept: read_kept(earlier),
             scratch: "/scratch".into(),
         })
-        .event(listing([session("a")]));
-    assert_eq!(active(&run), Some(Tab::Session(here.clone(), "a".into())));
-    assert_eq!(
-        run.state().tree.selected,
-        Some(Item::Gathered(Box::new(Item::Session(here, "a".into()))))
-    );
+        .event(snapshot().listed(listed().terminal(shell(7, "/r/a"))));
+    assert_eq!(active(&run), Some(Tab::Terminal(here, 7)));
 }
 
 #[test]
-fn a_kept_tab_comes_back_when_the_sessions_were_listed_before_the_window_opened() {
-    let kept = [Tab::Session(here(), "a".into()), Tab::Terminal(here(), 7)];
-    for tab in kept {
-        let run = Scenario::new()
-            .event(snapshot().listed(listed().session(session("a")).terminal(shell(7, "/r/a"))))
-            .send(opened(Some(tab.clone())));
-        assert_eq!(active(&run), Some(tab.clone()), "{tab:?}");
-    }
-}
-
-#[test]
-fn the_prompt_of_a_kept_tab_that_comes_back_is_that_session_s() {
+fn a_kept_tab_comes_back_when_the_terminals_were_listed_before_the_window_opened() {
+    let tab = Tab::Terminal(here(), 7);
     let run = Scenario::new()
-        .event(snapshot().listed(listed().session(session("a"))))
-        .send(opened(Some(Tab::Session(here(), "a".into()))));
+        .event(snapshot().listed(listed().terminal(shell(7, "/r/a"))))
+        .send(opened(Some(tab.clone())));
+    assert_eq!(active(&run), Some(tab));
+}
+
+#[test]
+fn the_prompt_shows_what_is_written_for_a_kept_tab_that_comes_back() {
+    let run = Scenario::new()
+        .event(snapshot().listed(listed().terminal(shell(7, "/r/a"))))
+        .send(opened(Some(Tab::Terminal(here(), 7))));
     let told: Vec<&Option<Tab>> = run
         .effects()
         .iter()
@@ -214,15 +156,15 @@ fn the_prompt_of_a_kept_tab_that_comes_back_is_that_session_s() {
             _ => None,
         })
         .collect();
-    assert_eq!(told, [&Some(Tab::Session(here(), "a".into()))]);
+    assert_eq!(told, [&Some(Tab::Terminal(here(), 7))]);
 }
 
 #[test]
 fn a_kept_tab_not_listed_at_first_is_given_up() {
     let run = Scenario::new()
-        .send(opened(Some(Tab::Session(here(), "a".into()))))
+        .send(opened(Some(Tab::Terminal(here(), 7))))
         .event(snapshot().listed(listed()))
-        .event(patch(2).listed(listed().session(session("a").cwd("/r"))));
+        .event(patch(2).listed(listed().terminal(shell(7, "/r"))));
     assert_eq!(active(&run), None);
 }
 
@@ -248,7 +190,7 @@ fn the_content_is_kept_for_the_next_run_as_it_changes_once_the_kept_content_had_
             .iter()
             .any(|e| matches!(e, Effect::KeepContent(_)))
     );
-    let listed = before.event(listing([session("a").cwd("/r")]));
+    let listed = before.event(snapshot().listed(listed()));
     assert_eq!(kept_content(&listed), shows(&listed));
     let split = listed.send(Msg::Window(Action::WindowVsplit));
     assert_eq!(kept_content(&split), shows(&split));
@@ -270,22 +212,24 @@ fn the_content_is_kept_for_the_next_run_as_it_changes_once_the_kept_content_had_
 
 #[test]
 fn the_content_kept_from_the_last_run_comes_back_once_listed_without_what_cannot() {
+    let gone = Tab::Terminal(here(), 99);
     let mut was = Content::default();
-    was.open(Tab::Session(here(), "a".into()));
-    was.split(Axis::Row, Tab::Session(here(), "gone".into()));
+    was.open(Tab::Terminal(here(), 1));
+    was.split(Axis::Row, gone.clone());
     was.split(Axis::Column, Tab::Terminal(here(), 7));
-    was.open_tab(Tab::Session(here(), "b".into()));
-    was.open_tab(Tab::Session(here(), "gone".into()));
+    was.open_tab(Tab::Terminal(here(), 2));
+    was.open_tab(gone.clone());
     was.go_to_tab(0);
     let run = Scenario::new().send(opened_with(&was)).event(
         snapshot().listed(
             listed()
-                .sessions([session("a"), session("b")])
+                .terminal(shell(1, "/r/a"))
+                .terminal(shell(2, "/r/b"))
                 .terminal(shell(7, "/r/a")),
         ),
     );
     let mut ended = was.clone();
-    ended.close_showing(|t| *t == Tab::Session(here(), "gone".into()));
+    ended.close_showing(|t| *t == gone);
     let windows = &run.state().content.windows;
     assert_eq!(windows.kept(kept_name), ended.kept(kept_name));
     assert_eq!(windows.tabs().len(), 2);
@@ -296,54 +240,28 @@ fn the_content_kept_from_the_last_run_comes_back_once_listed_without_what_cannot
 #[test]
 fn a_kept_content_of_which_nothing_can_come_back_opens_empty() {
     let mut was = Content::default();
-    was.open(Tab::Session(here(), "gone".into()));
+    was.open(Tab::Terminal(here(), 8));
     was.open_tab(Tab::Terminal(here(), 9));
     let run = Scenario::new()
         .send(opened_with(&was))
-        .event(listing([session("a")]));
+        .event(snapshot().listed(listed().terminal(shell(1, "/r"))));
     assert!(run.state().content.windows.is_empty());
 }
 
 #[test]
-fn a_session_that_starts_waiting_is_told_of_after_the_first_listing() {
-    let waits = session("a").cwd("/r").waiting(Wait::Permission);
-    let notifying = || {
-        Scenario::new().event(crate::config::testing::configured(
-            "notify_waiting = true\n",
-        ))
-    };
-    let first = notifying()
-        .send(opened(None))
-        .event(listing([waits.clone()]));
-    assert!(
-        !first
-            .effects()
-            .iter()
-            .any(|e| matches!(e, Effect::NotifyWaiting(_)))
-    );
-    let later = notifying()
-        .send(opened(None))
-        .event(listing([session("a").cwd("/r")]))
-        .event(patch(2).listed(listed().session(waits)));
-    assert_eq!(
-        later
-            .last_effects()
-            .iter()
-            .filter(|e| matches!(e, Effect::NotifyWaiting(_)))
-            .cloned()
-            .collect::<Vec<_>>(),
-        [Effect::NotifyWaiting(vec![(
-            "a-name".into(),
-            "permission prompt".into()
-        )])]
-    );
-}
-
-#[test]
 fn the_middle_follows_what_the_focused_window_shows() {
-    let run = listed_with([session("a"), session("b")]).send(show(session_tab("a")));
+    let run = Scenario::new()
+        .send(opened(None))
+        .event(
+            snapshot().listed(
+                listed()
+                    .terminal(shell(1, "/r/a"))
+                    .terminal(shell(2, "/r/b")),
+            ),
+        )
+        .send(show(Tab::Terminal(here(), 1)));
     assert_eq!(run.state().content.place, place("/r/a"));
-    let b = run.send(show(session_tab("b")));
+    let b = run.send(show(Tab::Terminal(here(), 2)));
     assert_eq!(b.state().content.place, place("/r/b"));
     // A tab whose thing is placed nowhere leaves the middle where it is.
     let nowhere = b.send(show(Tab::Viewer(here(), "/elsewhere/a.png".into())));
@@ -351,20 +269,11 @@ fn the_middle_follows_what_the_focused_window_shows() {
 }
 
 #[test]
-fn a_session_shown_before_it_is_listed_is_placed_once_it_is() {
-    let run = listed_with([])
-        .send(Msg::Show {
-            thing: Tab::Session(here(), "new".into()),
-            place: place("/r"),
-            how: None,
-        })
-        .event(patch(2).listed(listed().session(session("new").cwd("/r/w"))));
-    assert_eq!(run.state().content.place, place("/r/w"));
-}
-
-#[test]
 fn the_session_last_shown_in_a_workspace_is_remembered() {
-    let run = listed_with([session("a").cwd("/r"), session("b").cwd("/r")])
+    let run = Scenario::new()
+        .send(opened(None))
+        .event(snapshot().listed(listed().kept("/r")))
+        .send(drives([driven("a").dir("/r"), driven("b").dir("/r")]))
         .send(show(session_tab("a")))
         .send(show(session_tab("b")));
     assert_eq!(
@@ -420,8 +329,8 @@ fn closing_the_last_window_of_a_draft_hands_its_prompt_on() {
     let cases = [
         (None, None),
         (
-            Some(Tab::Session(here(), "a".into())),
-            Some(Tab::Session(here(), "a".into())),
+            Some(Tab::Driven(here(), "a".into())),
+            Some(Tab::Driven(here(), "a".into())),
         ),
         (Some(Tab::Terminal(here(), 1)), None),
     ];
@@ -504,7 +413,7 @@ fn a_shell_shown_takes_the_keys_from_the_prompt() {
 }
 
 #[test]
-fn coming_into_the_prompt_asks_the_console_for_what_was_typed() {
+fn coming_into_the_prompt_shows_the_console_live_again() {
     let run = Scenario::new()
         .send(show(session_tab("a")))
         .send(Msg::Focus(Area::Console));
@@ -537,7 +446,7 @@ fn the_window_keys_leave_a_hidden_panel_alone() {
 
 #[test]
 fn the_window_keys_split_close_and_go_through_tabs() {
-    let a = Tab::Session(here(), "a".into());
+    let a = Tab::Driven(here(), "a".into());
     let split = || {
         Scenario::new()
             .send(show(a.clone()))
@@ -608,9 +517,13 @@ fn a_new_window_splits_off_a_draft_in_the_middle_s_worktree() {
 #[test]
 fn a_new_session_or_shell_starts_in_the_selected_row_s_worktree_from_the_tree() {
     let base = || {
-        listed_with([session("a"), session("b")])
-            .send(show(session_tab("a")))
-            .send(Msg::TreeSelect(Some(Item::Session(here(), "b".into()))))
+        listed_with([driven("a"), driven("b")])
+            .send(show_in(session_tab("a"), "/r/a"))
+            .send(Msg::TreeSelect(Some(Item::Driven(
+                here(),
+                "/r/b".into(),
+                "b".into(),
+            ))))
     };
     // (where the keys are, the worktree)
     let cases = [(Area::Sidebar, "/r/b"), (Area::Console, "/r/a")];
@@ -641,19 +554,17 @@ fn a_new_session_or_shell_starts_in_the_selected_row_s_worktree_from_the_tree() 
 
 #[test]
 fn opening_a_row_shows_what_it_stands_for_and_may_take_the_keys() {
-    let run = listed_with([session("a").cwd("/r")]).send(Msg::OpenRow {
-        item: Item::Session(here(), "a".into()),
+    let row = Item::Driven(here(), "/r".into(), "a".into());
+    let run = listed_with([driven("a").dir("/r")]).send(Msg::OpenRow {
+        item: row.clone(),
         how: Some(Opening::Existing),
         take_keys: false,
     });
-    assert_eq!(active(&run), Some(Tab::Session(here(), "a".into())));
+    assert_eq!(active(&run), Some(session_tab("a")));
     assert_eq!(run.state().content.focus, Area::Sidebar);
-    assert_eq!(
-        run.state().tree.selected,
-        Some(Item::Session(here(), "a".into()))
-    );
-    let keys = listed_with([session("a").cwd("/r")]).send(Msg::OpenRow {
-        item: Item::Session(here(), "a".into()),
+    assert_eq!(run.state().tree.selected, Some(row.clone()));
+    let keys = listed_with([driven("a").dir("/r")]).send(Msg::OpenRow {
+        item: row,
         how: Some(Opening::Existing),
         take_keys: true,
     });
@@ -662,9 +573,9 @@ fn opening_a_row_shows_what_it_stands_for_and_may_take_the_keys() {
 
 #[test]
 fn a_row_clicked_opens_as_cursor_go_opens_it() {
-    let item = Item::Session(here(), "a".into());
-    let clicked = listed_with([session("a").cwd("/r")]).send(Msg::RowClicked(item.clone()));
-    let gone = listed_with([session("a").cwd("/r")]).send(Msg::OpenRow {
+    let item = Item::Driven(here(), "/r".into(), "a".into());
+    let clicked = listed_with([driven("a").dir("/r")]).send(Msg::RowClicked(item.clone()));
+    let gone = listed_with([driven("a").dir("/r")]).send(Msg::OpenRow {
         item,
         how: Some(Opening::Existing),
         take_keys: true,
@@ -676,17 +587,8 @@ fn a_row_clicked_opens_as_cursor_go_opens_it() {
 
 #[test]
 fn a_worktree_s_row_clicked_folds_and_unfolds_it_and_opens_nothing() {
-    let run = listed_with([session("a").cwd("/r")]);
-    let row = Item::Worktree(
-        here(),
-        crate::tree::listed(run.state().hosts.work(&here()))
-            .worktrees()
-            .next()
-            .unwrap()
-            .worktree
-            .path
-            .clone(),
-    );
+    let run = with_a_worktree();
+    let row = first_worktree(&run);
     let unfolded = run.send(Msg::RowClicked(row.clone()));
     assert!(unfolded.state().tree.folds.is_open(&row));
     let folded = unfolded.send(Msg::RowClicked(row.clone()));
@@ -695,10 +597,16 @@ fn a_worktree_s_row_clicked_folds_and_unfolds_it_and_opens_nothing() {
     assert_eq!(folded.state().tree.selected, Some(row));
 }
 
-#[test]
-fn going_into_an_unfolded_worktree_s_row_opens_its_session() {
-    let run = listed_with([session("a").cwd("/r")]);
-    let row = Item::Worktree(
+/// The window once its host listed a shell in the worktree `/r`.
+fn with_a_worktree() -> Scenario {
+    Scenario::new()
+        .send(opened(None))
+        .event(snapshot().listed(listed().terminal(shell(1, "/r"))))
+}
+
+/// The row of the first worktree the tree lists.
+fn first_worktree(run: &Scenario) -> Item {
+    Item::Worktree(
         here(),
         crate::tree::listed(run.state().hosts.work(&here()))
             .worktrees()
@@ -707,7 +615,17 @@ fn going_into_an_unfolded_worktree_s_row_opens_its_session() {
             .worktree
             .path
             .clone(),
-    );
+    )
+}
+
+#[test]
+fn going_into_an_unfolded_worktree_s_row_opens_a_new_session_s_draft_there() {
+    let run = with_a_worktree();
+    let row = first_worktree(&run);
+    let Item::Worktree(_, path) = &row else {
+        unreachable!("a worktree's row")
+    };
+    let path = path.clone();
     let gone = run
         .send(Msg::TreeFold {
             row: row.clone(),
@@ -718,7 +636,11 @@ fn going_into_an_unfolded_worktree_s_row_opens_its_session() {
             how: Some(Opening::Existing),
             take_keys: true,
         });
-    assert_eq!(active(&gone), Some(Tab::Session(here(), "a".into())));
+    assert!(
+        matches!(active(&gone), Some(Tab::Draft { worktree, .. }) if worktree == path),
+        "{:?}",
+        active(&gone)
+    );
 }
 
 #[test]
@@ -729,7 +651,7 @@ fn opening_a_file_s_row_shows_it_in_the_editor_with_the_keys() {
         path: "/r/a.rs".into(),
         dir: false,
     };
-    let run = listed_with([session("a").cwd("/r")]).send(Msg::OpenRow {
+    let run = with_a_worktree().send(Msg::OpenRow {
         item: file,
         how: Some(Opening::Tab),
         take_keys: true,
@@ -739,31 +661,25 @@ fn opening_a_file_s_row_shows_it_in_the_editor_with_the_keys() {
 }
 
 #[test]
-fn a_session_is_shown_wherever_it_runs_and_its_row_selected() {
-    let run = listed_with([session("a"), session("b")])
+fn a_session_is_shown_wherever_it_works_and_its_row_selected() {
+    let run = listed_with([driven("a"), driven("b")])
         .send(show(session_tab("a")))
         .send(Msg::ShowSession(here(), "b".into()));
-    assert_eq!(active(&run), Some(Tab::Session(here(), "b".into())));
+    assert_eq!(active(&run), Some(session_tab("b")));
     assert_eq!(run.state().content.place, place("/r/b"));
     assert_eq!(
         run.state().tree.selected,
-        Some(Item::Gathered(Box::new(Item::Session(here(), "b".into()))))
+        Some(Item::Driven(here(), "/r/b".into(), "b".into()))
     );
-    let next = run.send(Msg::Window(Action::SessionNext));
-    assert_eq!(active(&next), Some(Tab::Session(here(), "a".into())));
+    let unlisted = run.send(Msg::ShowSession(here(), "gone".into()));
+    assert_eq!(active(&unlisted), Some(session_tab("b")));
 }
 
 #[test]
 fn a_closed_shell_gives_its_windows_up_to_another_thing_of_its_worktree() {
     let run = Scenario::new()
         .send(opened(None))
-        .event(
-            snapshot().listed(
-                listed()
-                    .session(session("a").cwd("/r"))
-                    .terminal(shell(1, "/r")),
-            ),
-        )
+        .event(snapshot().listed(listed().terminal(shell(1, "/r")).terminal(shell(2, "/r"))))
         .send(Msg::Show {
             thing: Tab::Terminal(here(), 1),
             place: place("/r"),
@@ -773,14 +689,14 @@ fn a_closed_shell_gives_its_windows_up_to_another_thing_of_its_worktree() {
             environment: here(),
             id: 1,
         });
-    assert_eq!(active(&run), Some(Tab::Session(here(), "a".into())));
+    assert_eq!(active(&run), Some(Tab::Terminal(here(), 2)));
     assert!(run.last_effects().contains(&Effect::Host {
         environment: here(),
         request: Request::TerminalClosed { id: 1 },
     }));
     assert!(
         run.last_effects()
-            .contains(&Effect::PromptClose(Some(Tab::Session(here(), "a".into()))))
+            .contains(&Effect::PromptClose(Some(Tab::Terminal(here(), 2))))
     );
 }
 
@@ -804,7 +720,7 @@ fn dragging_a_border_resizes_the_windows_beside_it() {
 }
 
 fn window_showing(run: &Scenario, name: &str) -> WindowId {
-    let thing = Tab::Session(here(), name.into());
+    let thing = session_tab(name);
     run.state()
         .content
         .windows
@@ -821,9 +737,9 @@ fn a_window_dragged_onto_a_side_of_another_moves_there_once_let_go() {
     let run = Scenario::new()
         .send(opened(None))
         .send(show(session_tab("a")))
-        .event(listing([session("a").cwd("/r"), session("b").cwd("/r")]))
+        .event(snapshot().listed(listed()))
         .send(Msg::Show {
-            thing: Tab::Session(here(), "b".into()),
+            thing: Tab::Driven(here(), "b".into()),
             place: place("/r"),
             how: Some(Opening::Tab),
         });
@@ -849,7 +765,7 @@ fn a_window_dragged_onto_a_side_of_another_moves_there_once_let_go() {
     let dropped = dragging.send(Msg::WindowMoveEnd);
     let windows = &dropped.state().content.windows;
     assert_eq!(windows.tabs().len(), 1);
-    assert_eq!(windows.focused(), Some(&Tab::Session(here(), "b".into())));
+    assert_eq!(windows.focused(), Some(&Tab::Driven(here(), "b".into())));
     assert_eq!(dropped.state().content.moving, None);
     assert_eq!(
         kept_content(&dropped),
@@ -862,7 +778,7 @@ fn a_window_dragged_over_a_tab_shows_it_and_let_go_elsewhere_stays() {
     let run = Scenario::new()
         .send(show(session_tab("a")))
         .send(Msg::Show {
-            thing: Tab::Session(here(), "b".into()),
+            thing: Tab::Driven(here(), "b".into()),
             place: place("/w"),
             how: Some(Opening::Tab),
         });
@@ -895,7 +811,7 @@ fn a_tab_dragged_over_another_takes_its_place_without_showing_it() {
     let run = Scenario::new()
         .send(show(session_tab("a")))
         .send(Msg::Show {
-            thing: Tab::Session(here(), "b".into()),
+            thing: Tab::Driven(here(), "b".into()),
             place: place("/w"),
             how: Some(Opening::Tab),
         });
@@ -917,7 +833,7 @@ fn a_tab_dragged_over_another_takes_its_place_without_showing_it() {
     let windows = &dropped.state().content.windows;
     assert_eq!(windows.tabs().len(), 2);
     assert_eq!(windows.current_index(), 0);
-    assert_eq!(windows.focused(), Some(&Tab::Session(here(), "b".into())));
+    assert_eq!(windows.focused(), Some(&Tab::Driven(here(), "b".into())));
 }
 
 #[test]
@@ -949,7 +865,7 @@ fn a_window_pressed_and_let_go_without_moving_stays() {
 #[test]
 fn the_details_describe_the_focused_window_s_worktree_and_nothing_while_nothing_is_open() {
     let run = Scenario::new().send(Msg::Show {
-        thing: Tab::Session(here(), "s".into()),
+        thing: Tab::Driven(here(), "s".into()),
         place: place("/w"),
         how: None,
     });
@@ -973,9 +889,9 @@ fn the_host_reads_the_worktree_in_the_middle_while_it_is_there() {
             })
             .flatten()
     };
-    let run = Scenario::new().event(listing([session("a")]));
+    let run = Scenario::new().event(snapshot().listed(listed().terminal(shell(1, "/r/a"))));
     assert_eq!(watched(&run), None);
-    let run = run.send(show(session_tab("a")));
+    let run = run.send(show(Tab::Terminal(here(), 1)));
     assert_eq!(
         watched(&run),
         Some(adroit_protocol::HostPath::local("/r/a"))
@@ -1014,26 +930,8 @@ fn the_host_is_told_the_terminals_any_window_shows_so_it_can_quit_those_none_sho
 }
 
 #[test]
-fn a_session_that_starts_waiting_is_not_told_of_when_the_settings_say_so() {
-    let waits = session("a").cwd("/r").waiting(Wait::Permission);
-    let run = Scenario::new()
-        .event(crate::config::testing::configured(
-            "notify_waiting = false\n",
-        ))
-        .send(opened(None))
-        .event(listing([session("a").cwd("/r")]))
-        .event(patch(2).listed(listed().session(waits)));
-    assert!(
-        !run.effects()
-            .iter()
-            .any(|e| matches!(e, Effect::NotifyWaiting(_)))
-    );
-}
-
-#[test]
 fn a_prompt_goes_to_the_session_s_agent_or_that_of_the_profile_chosen_for_a_draft() {
     use adroit_model::Agent;
-    let codex = session("c").cwd("/r").agent(Agent::Codex);
     let draft = |dir: &str| Tab::Draft {
         environment: here(),
         worktree: dir.into(),
@@ -1044,12 +942,9 @@ fn a_prompt_goes_to_the_session_s_agent_or_that_of_the_profile_chosen_for_a_draf
             "profile = \"review\"\n[[profiles]]\nid = \"review\"\nagent = \"codex\"\n[[profiles]]\nid = \"work\"\nagent = \"claude\"\n",
         ))
         .send(opened(None))
-        .event(listing([codex]));
+        .send(drives([driven("c").dir("/r").agent("codex")]));
     let state = run.state();
-    assert_eq!(
-        agent_of(state, Some(&Tab::Session(here(), "c".into()))),
-        Agent::Codex
-    );
+    assert_eq!(agent_of(state, Some(&session_tab("c"))), Agent::Codex);
     assert_eq!(agent_of(state, Some(&draft("/r"))), Agent::Codex);
     assert_eq!(agent_of(state, None), Agent::Codex);
     let run = run.send(Msg::DraftProfile {
@@ -1060,16 +955,13 @@ fn a_prompt_goes_to_the_session_s_agent_or_that_of_the_profile_chosen_for_a_draf
     assert_eq!(agent_of(state, Some(&draft("/r"))), Agent::Claude);
     assert_eq!(agent_of(state, Some(&draft("/other"))), Agent::Claude);
     assert_eq!(agent_of(state, None), Agent::Claude);
-    assert_eq!(
-        agent_of(state, Some(&Tab::Session(here(), "c".into()))),
-        Agent::Codex
-    );
+    assert_eq!(agent_of(state, Some(&session_tab("c"))), Agent::Codex);
 }
 
 #[test]
 fn a_file_asked_to_be_edited_starts_a_neovim_on_it_in_its_folder() {
-    let run = listed_with([session("a").cwd("/r")])
-        .send(Msg::EditFile(here(), "/c/prompt/nvim/init.lua".into()));
+    let run =
+        listed_with([driven("a")]).send(Msg::EditFile(here(), "/c/prompt/nvim/init.lua".into()));
     assert_eq!(
         run.last_effects(),
         [Effect::StartTerminal(TerminalAsk {
@@ -1084,7 +976,7 @@ fn a_file_asked_to_be_edited_starts_a_neovim_on_it_in_its_folder() {
 
 #[test]
 fn a_viewer_of_a_work_machine_s_file_is_refused_and_one_of_this_computer_s_opens() {
-    let run = shows_there(listed_with([session("a").cwd("/r")]), [session("b")])
+    let run = drives_there(listed_with([driven("a")]), [driven("b")])
         .send(Msg::OnWorkMachine(there()))
         .send(show(session_tab("a")));
     let refused = run.send(show(Tab::Viewer(there(), "/w/plot.png".into())));
@@ -1095,7 +987,7 @@ fn a_viewer_of_a_work_machine_s_file_is_refused_and_one_of_this_computer_s_opens
             "Remote file previews are unavailable".into()
         )]
     );
-    let here_too = shows_there(listed_with([session("a").cwd("/r")]), [session("b")])
+    let here_too = drives_there(listed_with([driven("a")]), [driven("b")])
         .send(show(Tab::Viewer(there(), "/w/plot.png".into())));
     assert_eq!(
         active(&here_too),
@@ -1105,7 +997,7 @@ fn a_viewer_of_a_work_machine_s_file_is_refused_and_one_of_this_computer_s_opens
 
 #[test]
 fn a_file_a_document_links_to_opens_by_its_kind_in_the_worktree_it_is_in() {
-    let run = || listed_with([session("a").cwd("/r/a")]).send(show(session_tab("a")));
+    let run = || document_work().send(show(Tab::Terminal(here(), 1)));
     let picture = run().send(Msg::OpenFile(here(), "/r/a/docs/shot.png".into()));
     assert_eq!(
         active(&picture),
@@ -1124,7 +1016,7 @@ fn a_file_a_document_links_to_opens_by_its_kind_in_the_worktree_it_is_in() {
 
 #[test]
 fn a_file_asked_to_be_edited_in_another_environment_starts_its_neovim_there() {
-    let run = shows_there(listed_with([session("a").cwd("/r")]), [session("b")])
+    let run = drives_there(listed_with([driven("a")]), [driven("b")])
         .send(Msg::EditFile(there(), "/c/prompt/nvim/init.lua".into()));
     assert!(run.last_effects().iter().any(|e| matches!(
         e,
@@ -1140,7 +1032,7 @@ fn a_file_asked_to_be_edited_shows_the_neovim_already_on_it_with_the_keys() {
         ..shell(4, "/c/prompt/nvim")
     };
     let run = Scenario::new()
-        .event(snapshot().listed(listed().session(session("a").cwd("/r")).terminal(nvim)))
+        .event(snapshot().listed(listed().terminal(nvim)))
         .send(Msg::EditFile(here(), "/c/prompt/nvim/init.lua".into()));
     assert_eq!(active(&run), Some(Tab::Terminal(here(), 4)));
     assert_eq!(run.state().content.focus, Area::Console);
@@ -1154,9 +1046,13 @@ fn a_file_asked_to_be_edited_shows_the_neovim_already_on_it_with_the_keys() {
 #[test]
 fn a_new_session_or_shell_from_another_environment_s_row_starts_in_that_environment() {
     let base = || {
-        shows_there(listed_with([session("a")]), [session("b")])
+        drives_there(listed_with([driven("a")]), [driven("b")])
             .send(show(session_tab("a")))
-            .send(Msg::TreeSelect(Some(Item::Session(there(), "b".into()))))
+            .send(Msg::TreeSelect(Some(Item::Driven(
+                there(),
+                "/r/b".into(),
+                "b".into(),
+            ))))
             .send(Msg::Focus(Area::Sidebar))
     };
     let shell = base().send(Msg::Window(Action::ShellOpen));
@@ -1181,7 +1077,7 @@ fn a_new_session_or_shell_from_another_environment_s_row_starts_in_that_environm
 
 #[test]
 fn a_shell_started_beside_another_environment_s_tab_starts_in_that_environment() {
-    let run = shows_there(listed_with([session("a")]), [session("b")])
+    let run = drives_there(listed_with([driven("a")]), [driven("b")])
         .send(Msg::ShowSession(there(), "b".into()))
         .send(Msg::Focus(Area::Console))
         .send(Msg::Window(Action::NeovimOpen));
@@ -1199,7 +1095,7 @@ fn a_shell_started_beside_another_environment_s_tab_starts_in_that_environment()
 
 #[test]
 fn a_shell_of_another_environment_closing_is_told_to_that_environment_s_host() {
-    let run = shows_there(listed_with([session("a")]), [session("b")]).send(Msg::ShellClosed {
+    let run = drives_there(listed_with([driven("a")]), [driven("b")]).send(Msg::ShellClosed {
         environment: there(),
         id: 1,
     });
@@ -1212,7 +1108,7 @@ fn a_shell_of_another_environment_closing_is_told_to_that_environment_s_host() {
 #[test]
 fn a_terminal_opened_in_another_environment_is_told_to_that_environment_s_host() {
     let terminal = shell(4, "/r/b");
-    let run = shows_there(listed_with([session("a")]), [session("b")]).send(Msg::TerminalOpened {
+    let run = drives_there(listed_with([driven("a")]), [driven("b")]).send(Msg::TerminalOpened {
         environment: there(),
         terminal: terminal.clone(),
     });
@@ -1229,80 +1125,61 @@ fn a_terminal_opened_in_another_environment_is_told_to_that_environment_s_host()
 /// one of `there()`, the latter's tab current.
 fn kept_across_environments() -> Content<Tab> {
     let mut was = Content::default();
-    was.open(Tab::Session(here(), "a".into()));
-    was.open_tab(Tab::Session(there(), "b".into()));
+    was.open(Tab::Terminal(here(), 1));
+    was.open_tab(Tab::Terminal(there(), 2));
     was
+}
+
+/// The window shows `there()` too, called "There", whose host lists the
+/// shells `ids`.
+fn lists_there(run: Scenario, ids: &[u128]) -> Scenario {
+    run.send(Msg::EnvironmentOpened {
+        environment: there(),
+        name: "There".into(),
+    })
+    .event_from(
+        there(),
+        snapshot().listed(listed().terminals(ids.iter().map(|id| shell(*id, "/r/b")))),
+    )
 }
 
 #[test]
 fn the_tabs_kept_of_an_environment_shown_beside_the_own_come_back_once_it_is_listed() {
     let was = kept_across_environments();
     let own_listed = listed_with_kept(&was);
-    assert_eq!(shown(&own_listed), [Tab::Session(here(), "a".into())]);
-    let run = shows_there(own_listed, [session("b")]);
+    assert_eq!(shown(&own_listed), [Tab::Terminal(here(), 1)]);
+    let run = lists_there(own_listed, &[2]);
     assert_eq!(
         run.state().content.windows.kept(kept_name),
         was.kept(kept_name)
     );
-    assert_eq!(active(&run), Some(Tab::Session(there(), "b".into())));
+    assert_eq!(active(&run), Some(Tab::Terminal(there(), 2)));
 }
 
 #[test]
 fn a_kept_tab_of_another_environment_does_not_come_back_once_the_content_was_changed() {
     let changed = listed_with_kept(&kept_across_environments()).send(Msg::Window(Action::TabClose));
-    let run = shows_there(changed, [session("b")]);
+    let run = lists_there(changed, &[2]);
     assert_eq!(shown(&run), Vec::<Tab>::new());
 }
 
 #[test]
 fn a_kept_tab_of_another_environment_its_listing_leaves_out_is_given_up() {
-    let run = shows_there(
-        listed_with_kept(&kept_across_environments()),
-        [session("c")],
-    );
-    assert_eq!(shown(&run), [Tab::Session(here(), "a".into())]);
+    let run = lists_there(listed_with_kept(&kept_across_environments()), &[3]);
+    assert_eq!(shown(&run), [Tab::Terminal(here(), 1)]);
 }
 
 /// The window opened having kept `was`, once its own environment listed
-/// the session `a`.
+/// the shell 1.
 fn listed_with_kept(was: &Content<Tab>) -> Scenario {
     Scenario::new()
         .send(opened_with(was))
-        .event(listing([session("a")]))
-}
-
-#[test]
-fn a_session_of_another_environment_that_ends_gives_its_windows_up_unless_live_here() {
-    // (live here, stays shown)
-    for (held, stays) in [(false, false), (true, true)] {
-        let run = shows_there(listed_with([session("a")]), [session("b")])
-            .send(Msg::ShowSession(there(), "b".into()))
-            .send(Msg::PanesLive(if held {
-                BTreeSet::from([(there(), "b".to_string())])
-            } else {
-                BTreeSet::new()
-            }))
-            .event_from(there(), patch(2).listed(listed()));
-        assert_eq!(
-            shown(&run).contains(&Tab::Session(there(), "b".into())),
-            stays,
-            "{held}"
-        );
-    }
-}
-
-#[test]
-fn a_live_session_of_one_environment_does_not_hold_a_like_named_one_of_another() {
-    let run = shows_there(listed_with([session("a")]), [session("a")])
-        .send(Msg::ShowSession(there(), "a".into()))
-        .send(live(&["a"]))
-        .event_from(there(), patch(2).listed(listed()));
-    assert_eq!(shown(&run), Vec::<Tab>::new());
+        .event(snapshot().listed(listed().terminal(shell(1, "/r/a"))))
 }
 
 #[test]
 fn the_panes_kept_of_each_environment_are_those_its_own_listing_lists() {
-    let run = shows_there(listed_with([session("a")]), [session("b")]);
+    let run = lists_there(listed_with([driven("a")]), &[2]);
     let kept: Vec<Effect> = run
         .last_effects()
         .iter()
@@ -1313,8 +1190,7 @@ fn the_panes_kept_of_each_environment_are_those_its_own_listing_lists() {
         kept,
         [Effect::KeepPanes {
             environment: there(),
-            sessions: BTreeSet::from(["b".to_string()]),
-            terminals: BTreeSet::new(),
+            terminals: BTreeSet::from([2]),
         }]
     );
 }
@@ -1322,7 +1198,7 @@ fn the_panes_kept_of_each_environment_are_those_its_own_listing_lists() {
 #[test]
 fn a_login_terminal_asked_from_another_environment_s_draft_opens_in_that_environment() {
     let profile: adroit_model::profile::ProfileId = "claude".parse().unwrap();
-    let run = shows_there(listed_with([session("a")]), [session("b")]).send(Msg::OpenLogin {
+    let run = drives_there(listed_with([driven("a")]), [driven("b")]).send(Msg::OpenLogin {
         environment: there(),
         profile: profile.clone(),
     });
@@ -1352,81 +1228,44 @@ fn interrupted(id: &str) -> adroit_model::Interrupted {
 }
 
 #[test]
-fn a_tab_of_a_session_the_terminal_host_took_stays_until_what_stands_for_it_takes_its_place() {
-    let run = listed_with([session("a").cwd("/r"), session("b").cwd("/r")])
-        .send(show(session_tab("a")))
-        .event(
-            patch(2).listed(
-                listed()
-                    .session(session("b").cwd("/r"))
-                    .interrupted(interrupted("a")),
-            ),
-        );
-    assert_eq!(shown(&run), [Tab::Session(here(), "a".into())]);
-    assert_eq!(run.state().chrome.status.line.as_deref(), None);
-
-    let back = run.event(
-        patch(3).listed(
-            listed()
-                .session(session("b").cwd("/r"))
-                .session(session("c").cwd("/r").restored_from("a")),
-        ),
-    );
-
-    assert_eq!(shown(&back), [Tab::Session(here(), "c".into())]);
-}
-
-#[test]
-fn a_tab_of_a_session_let_go_is_given_up() {
-    let run = listed_with([session("a").cwd("/r")])
-        .send(show(session_tab("a")))
-        .event(patch(2).listed(listed().interrupted(interrupted("a"))))
-        .event(patch(3).listed(listed()));
-    assert_eq!(shown(&run), Vec::<Tab>::new());
-}
-
-#[test]
 fn a_shell_s_tab_takes_the_shell_opened_again_for_it() {
     let old = adroit_model::daemon::hex(7);
     let mut again = shell(9, "/r");
     again.restored_from = Some(old.clone());
-    let run = listed_with([session("a").cwd("/r")])
+    let run = listed_with([])
         .send(show(Tab::Terminal(here(), 7)))
-        .event(
-            patch(2).listed(
-                listed()
-                    .session(session("a").cwd("/r"))
-                    .interrupted(interrupted(&old)),
-            ),
-        )
-        .event(patch(3).listed(listed().session(session("a").cwd("/r")).terminal(again)));
+        .event(patch(2).listed(listed().interrupted(interrupted(&old))))
+        .event(patch(3).listed(listed().terminal(again)));
     assert_eq!(shown(&run), [Tab::Terminal(here(), 9)]);
 }
 
 #[test]
 fn a_kept_tab_of_what_the_terminal_host_took_comes_back_and_takes_what_stands_for_it() {
-    let a = Tab::Session(here(), "a".into());
+    let old = adroit_model::daemon::hex(7);
+    let again = || {
+        let mut again = shell(9, "/r");
+        again.restored_from = Some(old.clone());
+        again
+    };
+    let a = Tab::Terminal(here(), 7);
     let waiting = Scenario::new()
         .send(opened(Some(a.clone())))
-        .event(snapshot().listed(listed().interrupted(interrupted("a"))));
+        .event(snapshot().listed(listed().interrupted(interrupted(&old))));
     assert_eq!(active(&waiting), Some(a.clone()));
-    let back = waiting.event(patch(2).listed(listed().session(session("c").restored_from("a"))));
-    assert_eq!(active(&back), Some(Tab::Session(here(), "c".into())));
+    let back = waiting.event(patch(2).listed(listed().terminal(again())));
+    assert_eq!(active(&back), Some(Tab::Terminal(here(), 9)));
 
     let brought_before = Scenario::new()
         .send(opened(Some(a)))
-        .event(snapshot().listed(listed().session(session("c").restored_from("a"))));
-    assert_eq!(
-        active(&brought_before),
-        Some(Tab::Session(here(), "c".into()))
-    );
+        .event(snapshot().listed(listed().terminal(again())));
+    assert_eq!(active(&brought_before), Some(Tab::Terminal(here(), 9)));
 }
 
-/// The work of a worktree `/r/a` with a session.
+/// The work of a worktree `/r/a` with a shell.
 fn document_work() -> Scenario {
     Scenario::new()
         .send(opened(None))
-        .event(snapshot().listed(listed().session(session("a").cwd("/r/a"))))
+        .event(snapshot().listed(listed().terminal(shell(1, "/r/a"))))
 }
 
 fn readme() -> Tab {
@@ -1514,4 +1353,18 @@ fn an_editor_that_quits_leaves_its_windows_on_the_file_s_viewer_or_closes_them()
     );
     assert!(!shown(&code).contains(&editing("/r/a/main.rs")));
     assert!(shown(&code).contains(&session_tab("a")));
+}
+
+#[test]
+fn a_driven_session_shown_places_the_middle_at_the_worktree_its_folder_is_in_or_else_its_folder() {
+    let run = Scenario::new()
+        .event(snapshot().listed(listed().terminal(shell(7, "/r/a"))))
+        .send(drives([
+            driven("a").dir("/r/a/sub"),
+            driven("b").dir("/elsewhere"),
+        ]))
+        .send(show(session_tab("a")));
+    assert_eq!(run.state().content.place, place("/r/a"));
+    let run = run.send(show(session_tab("b")));
+    assert_eq!(run.state().content.place, place("/elsewhere"));
 }

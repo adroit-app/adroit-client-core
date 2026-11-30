@@ -543,10 +543,7 @@ fn the_prompt_leaves_the_keys_of_its_own_actions_to_its_neovim() {
             assert_eq!(prompt(key), Step::Nothing, "{areas:?} {key}");
         }
     }
-    assert_eq!(
-        "prompt.take_suggestion".parse(),
-        Ok(Action::PromptTakeSuggestion)
-    );
+    assert!("prompt.take_suggestion".parse::<Action>().is_err());
     assert_eq!(
         "console.send Shift+Tab".parse(),
         Ok(Action::ConsoleSend(Chord::parse("Shift+Tab").ok()))
@@ -655,7 +652,7 @@ fn in_the_tree_what_starts_beside_a_row_moved_off_the_keys_that_open_it() {
 fn in_the_tree_q_closes_the_row_s_windows_capital_x_stops_and_y_copies() {
     let map = Keymap::defaults();
     let sidebar = [Context::Tree, Context::Global];
-    let console = [Context::Console, Context::Global];
+    let conversation = [Context::Conversation, Context::Global];
     assert_eq!(
         step(&map, &sidebar, &[], "q"),
         Step::Run(Action::CursorClose)
@@ -669,7 +666,7 @@ fn in_the_tree_q_closes_the_row_s_windows_capital_x_stops_and_y_copies() {
         Step::Run(Action::SessionStop)
     );
     assert_eq!(
-        step(&map, &console, &[], "X"),
+        step(&map, &conversation, &[], "X"),
         Step::Run(Action::SessionStop)
     );
 }
@@ -708,74 +705,18 @@ fn in_the_sidebar_i_and_a_start_writing_as_in_the_console() {
 }
 
 #[test]
+fn the_console_with_no_program_binds_only_the_keys_that_start_writing_and_no_agent_has_its_own() {
+    for k in ["Enter", "Tab", "ArrowUp", "Ctrl+c", "Ctrl+g", "X"] {
+        assert_eq!(console(&[], k), Step::Nothing, "{k}");
+    }
+    assert!(Keymap::with_user("[console.claude]\nTab = \"none\"\n").is_err());
+}
+
+#[test]
 fn in_the_console_other_text_is_not_typed_into_the_session() {
     for k in ["x", "y", "1", "Space", "/"] {
         assert_eq!(console(&[], k), Step::Nothing, "{k}");
     }
-}
-
-#[test]
-fn in_the_console_the_arrows_and_ctrl_p_ctrl_n_recall_the_prompts_sent_too() {
-    for (k, a) in [
-        ("ArrowUp", Action::HistoryPrev),
-        ("Ctrl+p", Action::HistoryPrev),
-        ("ArrowDown", Action::HistoryNext),
-        ("Ctrl+n", Action::HistoryNext),
-    ] {
-        assert_eq!(console(&[], k), Step::Run(a), "{k}");
-    }
-}
-
-#[test]
-fn in_the_console_the_keys_claude_code_s_controls_use_are_sent() {
-    for k in [
-        "Enter",
-        "ArrowLeft",
-        "ArrowRight",
-        "Tab",
-        "Shift+Tab",
-        "F2",
-        "Ctrl+l",
-        "Ctrl+o",
-        "Ctrl+t",
-        "Ctrl+_",
-    ] {
-        assert_eq!(console(&[], k), Step::Run(Action::ConsoleSend(None)), "{k}");
-    }
-    assert_eq!(
-        console(&[], "Ctrl+-"),
-        Step::Run(Action::ConsoleSend(Some(Chord::parse("Ctrl+_").unwrap())))
-    );
-}
-
-#[test]
-fn in_the_console_escape_is_kept_and_ctrl_c_sends_it() {
-    assert_eq!(console(&[], "Escape"), Step::Nothing);
-    assert_eq!(
-        console(&[], "Ctrl+c"),
-        Step::Run(Action::ConsoleSend(Some(Chord::parse("Escape").unwrap())))
-    );
-    assert_eq!(
-        console(&["g"], "Ctrl+c"),
-        Step::Run(Action::ConsoleSend(Some(Chord::parse("Ctrl+c").unwrap())))
-    );
-}
-
-#[test]
-fn in_the_console_ctrl_g_asks_for_the_next_key_or_every_key() {
-    assert_eq!(console(&[], "Ctrl+g"), Step::Wait);
-    assert_eq!(
-        console(&["Ctrl+g"], "Ctrl+o"),
-        Step::Run(Action::ConsoleSendNext)
-    );
-    assert_eq!(
-        console(&["Ctrl+g"], "i"),
-        Step::Run(Action::ConsolePassEveryKey)
-    );
-    assert_eq!(
-        console(&["Ctrl+g"], "Ctrl+i"),
-        Step::Run(Action::ConsolePassEveryKey)
-    );
 }
 
 #[test]

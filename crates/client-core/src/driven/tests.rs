@@ -10,7 +10,7 @@ use crate::console::Probe;
 use crate::content::Area;
 use crate::msg::Msg;
 use crate::scenario::Scenario;
-use crate::testing::{REPO, here, listing, session, show};
+use crate::testing::{REPO, here, show, snapshot, worktree};
 use crate::tree::nav::Item;
 
 fn summary(id: &str, dir: &str) -> SessionSummary {
@@ -73,12 +73,21 @@ fn perform(action: Action) -> Msg {
     }
 }
 
-/// A window whose host lists the PTY session `a` in its worktree, and whose
-/// server drives `d` in a folder of that worktree, shown with the keys in
-/// its console.
+/// The host's first word, listing the worktree `a` of [`REPO`] with the
+/// shell 1 running there, which keeps it listed.
+fn worktree_a() -> crate::testing::SnapshotBuilder {
+    snapshot().listed(
+        crate::testing::listed()
+            .worktree(worktree(format!("{REPO}/a"), REPO, "main"))
+            .terminal(crate::testing::shell(1, format!("{REPO}/a"))),
+    )
+}
+
+/// A window whose host lists the worktree `a`, and whose server drives `d`
+/// in a folder of that worktree, shown with the keys in its console.
 fn window() -> Scenario {
     Scenario::new()
-        .event(listing([session("a")]))
+        .event(worktree_a())
         .send(listed(vec![summary("d", &format!("{REPO}/a/sub"))]))
         .send(show(tab("d")))
         .send(Msg::Focus(Area::Console))
@@ -167,27 +176,22 @@ fn a_session_no_longer_listed_stays_while_a_window_shows_it() {
 }
 
 #[test]
-fn a_session_sits_under_the_worktree_its_folder_is_in_after_the_others_there() {
+fn a_session_sits_under_the_worktree_its_folder_is_in_and_one_elsewhere_last() {
     let run = window().send(listed(vec![
         summary("d", &format!("{REPO}/a/sub")),
         summary("e", "/elsewhere"),
     ]));
     let rows = run.state().tree.rows();
-    let pty = rows
-        .iter()
-        .position(|r| *r == Item::Gathered(Box::new(Item::Session(here(), "a".into()))))
-        .unwrap_or_else(|| panic!("{rows:?}"));
-    let driven = rows
-        .iter()
-        .position(|r| {
+    assert!(
+        rows.iter().any(|r| {
             *r == Item::Gathered(Box::new(Item::Driven(
                 here(),
                 format!("{REPO}/a").into(),
                 "d".into(),
             )))
-        })
-        .unwrap();
-    assert!(pty < driven, "{rows:?}");
+        }),
+        "{rows:?}"
+    );
     assert_eq!(
         rows.last(),
         Some(&Item::Driven(here(), "/elsewhere".into(), "e".into()))
@@ -395,13 +399,15 @@ fn a_tui_that_did_not_start_gives_the_session_back_to_its_driver() {
 }
 
 #[test]
-fn interrupt_and_stop_go_to_the_session_shown() {
+fn interrupt_and_stop_go_to_the_session_shown_once_its_end_is_confirmed() {
     let run = window().send(perform(Action::SessionInterrupt));
     assert!(matches!(
         drives(run.last_effects()).as_slice(),
         [SessionRequest::Interrupt { .. }]
     ));
-    let run = run.send(perform(Action::SessionStop));
+    let asked = run.send(perform(Action::SessionStop));
+    assert!(drives(asked.last_effects()).is_empty());
+    let run = asked.send(Msg::ConfirmAnswer(true));
     assert!(matches!(
         drives(run.last_effects()).as_slice(),
         [SessionRequest::Stop { .. }]
@@ -522,7 +528,7 @@ fn a_prompt_mid_turn_steers_it() {
 /// A draft opened on the worktree `a`, with the keys in the prompt.
 fn drafted() -> Scenario {
     Scenario::new()
-        .event(listing([session("a")]))
+        .event(worktree_a())
         .send(Msg::TreeSelect(Some(Item::Worktree(
             here(),
             format!("{REPO}/a").into(),
@@ -568,7 +574,7 @@ fn a_draft_starts_a_driven_session_with_its_first_prompt_in_its_worktree() {
 #[test]
 fn a_scratch_draft_starts_its_session_in_a_folder_of_its_own() {
     let run = Scenario::new()
-        .event(listing([session("a")]))
+        .event(worktree_a())
         .send(perform(Action::SessionScratch));
     let draft = run.state().content.active().cloned().unwrap();
     let run = run.send_all(written("look around", draft));

@@ -630,7 +630,7 @@ pub(crate) fn see_completions(
     work: Option<&WorkSnapshot>,
 ) {
     let shown = match (shown, focused) {
-        (Some(Tab::Session(_, id)), true) => Some(Viewed::Session(id.as_str())),
+        (Some(Tab::Driven(_, id)), true) => Some(Viewed::Session(id.as_str())),
         (Some(Tab::Terminal(_, id)), true) => Some(Viewed::Terminal(*id)),
         _ => None,
     };
@@ -668,13 +668,11 @@ pub fn place_of_tab(tree: &Tree, terminals: &[TerminalSession], tab: &Tab) -> Op
     let at = |worktree: &std::path::Path| Place::at(tab.environment(), worktree);
     match tab {
         Tab::Driven(_, _) => None,
-        Tab::Session(_, id) => nav::find(tree, id).map(|(p, _)| at(p)),
         Tab::Terminal(_, id) => terminals.iter().find(|s| s.id == *id).map(|s| at(&s.cwd)),
         Tab::Draft { worktree, .. } => Some(at(worktree)),
         Tab::Viewer(_, path) | Tab::Editor(_, path) => {
             adroit_model::innermost(tree.worktrees().map(|w| &w.worktree.path), path).map(|w| at(w))
         }
-        Tab::Drawn { session, .. } => nav::find(tree, session).map(|(p, _)| at(p)),
         Tab::GitHub { repository, .. } => Some(at(repository)),
     }
 }
@@ -704,9 +702,6 @@ pub fn crumbs(showing: &Showing, work: Option<&WorkSnapshot>) -> Option<Crumbs> 
         .map(|w| (w.name.clone(), w.scratch));
     let target = match tab {
         Tab::Driven(_, id) => id.chars().take(8).collect(),
-        Tab::Session(_, id) => nav::find(tree, id)
-            .map(|(_, s)| s.name.clone())
-            .unwrap_or_else(|| id.clone()),
         Tab::Terminal(_, n) => terminals(work)
             .iter()
             .find(|s| s.id == *n)
@@ -717,7 +712,6 @@ pub fn crumbs(showing: &Showing, work: Option<&WorkSnapshot>) -> Option<Crumbs> 
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default(),
-        Tab::Drawn { width, height, .. } => format!("Image {width} × {height}"),
         Tab::GitHub { number, .. } => {
             github_title(work, tab).unwrap_or_else(|| format!("#{number}"))
         }

@@ -26,12 +26,8 @@ const RULES: &[Rule] = &[
     prompt_shown,
     driven_follow,
     console_area,
-    console_dialog,
-    console_listed,
     console_live,
-    console_freed,
     prompt_recalled,
-    prompt_composed,
     prompt_images,
     prompt_offered,
     prompt_commands,
@@ -79,7 +75,7 @@ fn content_place(state: &mut ViewState, _: &mut Vec<Effect>) {
     let work = state
         .hosts
         .work(state.hosts.environment_of(state.content.active()));
-    content::follow_place(&mut state.content, work);
+    content::follow_place(&mut state.content, &state.driven, work);
 }
 
 /// The session shown is its workspace's last shown.
@@ -87,7 +83,7 @@ fn content_last_shown(state: &mut ViewState, _: &mut Vec<Effect>) {
     let work = state
         .hosts
         .work(state.hosts.environment_of(state.content.active()));
-    content::remember_shown(&mut state.content, work);
+    content::remember_shown(&mut state.content, &state.driven, work);
 }
 
 /// A draft no window shows is given up.
@@ -111,8 +107,7 @@ fn content_focus(state: &mut ViewState, _: &mut Vec<Effect>) {
 }
 
 /// Where the keys were is remembered as they move; coming into the prompt
-/// from elsewhere stops reading the console and asks the session there for
-/// what was typed into it.
+/// from elsewhere stops reading the console.
 fn content_spot(state: &mut ViewState, effects: &mut Vec<Effect>) {
     if content::follow_spot(&mut state.content) {
         effects.extend(console::prompt_entered(state));
@@ -129,36 +124,15 @@ fn console_area(state: &mut ViewState, _: &mut Vec<Effect>) {
     console::keep_to_area(state);
 }
 
-/// The session shown has a dialog of its agent's own open as the host saw.
-fn console_dialog(state: &mut ViewState, _: &mut Vec<Effect>) {
-    console::follow_dialog(state);
-}
-
-/// A list of the sessions drops the inputs kept for those no longer listed.
-fn console_listed(state: &mut ViewState, _: &mut Vec<Effect>) {
-    console::keep_listed(state);
-}
-
 /// Another tab shown is shown live.
 fn console_live(state: &mut ViewState, _: &mut Vec<Effect>) {
     console::live_when_shown(state);
-}
-
-/// What was typed into a session while every key went to it is asked for
-/// once the keys stop going there.
-fn console_freed(state: &mut ViewState, effects: &mut Vec<Effect>) {
-    effects.extend(console::ask_when_freed(state));
 }
 
 /// The history the host read for a step through the prompts sent puts the
 /// prompt it steps to in the prompt.
 fn prompt_recalled(state: &mut ViewState, effects: &mut Vec<Effect>) {
     effects.extend(prompt::recalled(state));
-}
-
-/// A prompt the host composed goes where it was written for, or is put back.
-fn prompt_composed(state: &mut ViewState, effects: &mut Vec<Effect>) {
-    effects.extend(prompt::send::composed(state));
 }
 
 /// Images attached or taken away leave none selected.
@@ -289,7 +263,11 @@ fn details_usage(state: &mut ViewState, _: &mut Vec<Effect>) {
 fn details_about(state: &mut ViewState, _: &mut Vec<Effect>) {
     let work = state.hosts.work(&content::shown_environment(state));
     let d = &state.details;
-    let about = details::shown_session(d, work)
+    let shown = match state.content.active() {
+        Some(Tab::Driven(environment, id)) => state.driven.get(environment, id),
+        _ => None,
+    };
+    let about = shown
         .map(|s| {
             let stats = details::stats(d, work).unwrap_or_default();
             let worktree = d.shown.worktree.as_deref();

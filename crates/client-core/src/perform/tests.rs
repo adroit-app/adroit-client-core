@@ -5,17 +5,26 @@ use adroit_protocol::Request;
 use super::*;
 use crate::keymap::Chord;
 use crate::scenario::Scenario;
-use crate::testing::{SnapshotBuilder, listed, session, session_tab, shell, show, snapshot};
+use crate::testing::{
+    SnapshotBuilder, driven, drives, drives_there, listed, shell, show, snapshot,
+};
 
-/// The session `a` listed, with the shell 7 in its worktree.
+/// The shell 7 listed in the worktree `/r/a`.
 fn listing() -> SnapshotBuilder {
-    snapshot().listed(listed().session(session("a")).terminal(shell(7, "/r/a")))
+    snapshot().listed(listed().terminal(shell(7, "/r/a")))
 }
 
-/// A window showing the session `a`, the keys in `area`.
+/// The row of the session `id` the server drives in the worktree `/r/a`.
+fn driven_row(id: &str) -> Item {
+    Item::Driven(here(), "/r/a".into(), id.into())
+}
+
+/// A window showing the session `a` the server drives in the worktree of
+/// the shell 7, the keys in `area`.
 fn showing(area: Area) -> Scenario {
     Scenario::new()
         .event(listing())
+        .send(drives([driven("a")]))
         .send(Msg::ShowSession(here(), "a".into()))
         .send(Msg::Focus(area))
 }
@@ -209,25 +218,6 @@ fn stepping_through_the_prompts_sent_asks_the_host_and_starts_writing() {
 }
 
 #[test]
-fn tab_in_the_prompt_is_handed_to_the_window_with_what_decides_where_it_goes() {
-    let run = showing(Area::Prompt)
-        .send(Msg::PromptRuns(true))
-        .send(perform(Action::PromptTakeSuggestion, None, with_pane()));
-    assert_eq!(
-        run.last_effects(),
-        [Effect::TakeSuggestion {
-            key: Key::new("Tab"),
-            session: true,
-            hands_back: false,
-            no_images: true,
-            tab: Some(session_tab("a")),
-        }]
-    );
-    let run = showing(Area::Prompt).send(perform(Action::PromptTakeSuggestion, None, with_pane()));
-    assert!(run.last_effects().is_empty(), "no Neovim runs");
-}
-
-#[test]
 fn closing_a_shell_s_row_selects_the_row_above_and_ends_the_shell() {
     // Ending a session on a shell's row ends that shell, not the session shown.
     for action in [Action::TerminalStop, Action::SessionStop] {
@@ -287,20 +277,6 @@ fn a_viewer_shown_takes_the_viewer_s_actions() {
 }
 
 #[test]
-fn going_to_the_next_session_opens_it_in_a_tab_or_goes_to_the_one_showing_it() {
-    let run = Scenario::new()
-        .event(snapshot().listed(listed().session(session("a")).session(session("b"))))
-        .send(Msg::ShowSession(here(), "a".into()))
-        .send(Msg::Window(Action::SessionNext));
-    let tabs = |run: &Scenario| run.state().content.windows.tabs().len();
-    assert_eq!(tabs(&run), 2);
-    assert_eq!(run.state().content.active(), Some(&session_tab("b")));
-    let run = run.send(Msg::Window(Action::SessionNext));
-    assert_eq!(tabs(&run), 2);
-    assert_eq!(run.state().content.active(), Some(&session_tab("a")));
-}
-
-#[test]
 fn going_into_a_row_that_folds_unfolds_it_and_goes_to_its_first_row() {
     use crate::tree::nav::Heading;
     let heading = Item::Across(here(), "/r".into(), Heading::Sessions);
@@ -310,7 +286,7 @@ fn going_into_a_row_that_folds_unfolds_it_and_goes_to_its_first_row() {
     assert!(run.state().tree.folds.is_open(&heading));
     assert_eq!(
         run.state().tree.selected,
-        Some(Item::Gathered(Box::new(Item::Session(here(), "a".into()))))
+        Some(Item::Gathered(Box::new(driven_row("a"))))
     );
 }
 
@@ -403,38 +379,11 @@ fn in_the_details_panel_the_tree_s_ways_of_opening_open_the_row_the_same_ways() 
 }
 
 #[test]
-fn a_drawn_image_s_window_takes_the_viewer_s_actions() {
-    let drawn = Tab::Drawn {
-        environment: here(),
-        session: "a".into(),
-        id: 7,
-        width: 64,
-        height: 32,
-    };
-    let run = showing(Area::Console).send(show(drawn)).send(perform(
-        Action::ViewerZoomIn,
-        None,
-        Probe::default(),
-    ));
-    assert!(
-        matches!(
-            run.last_effects(),
-            [Effect::Viewer {
-                action: ViewerAction::ZoomIn,
-                ..
-            }]
-        ),
-        "{:?}",
-        run.last_effects()
-    );
-}
-
-#[test]
 fn removing_an_environment_asks_first_and_then_has_the_window_archive_it() {
     use crate::overlay::confirm::Ask;
-    use crate::testing::{shows_there, there};
+    use crate::testing::there;
 
-    let asked = shows_there(showing(Area::Sidebar), [session("b")])
+    let asked = drives_there(showing(Area::Sidebar), [driven("b")])
         .send(Msg::TreeSelect(Some(Item::Environment(there()))))
         .send(perform(Action::EnvironmentRemove, None, Probe::default()));
     assert_eq!(
@@ -456,9 +405,9 @@ fn removing_an_environment_asks_first_and_then_has_the_window_archive_it() {
 
 #[test]
 fn an_environment_no_longer_kept_drops_its_host_and_tabs_and_tells_the_window() {
-    use crate::testing::{shows_there, there};
+    use crate::testing::there;
 
-    let run = shows_there(showing(Area::Sidebar), [session("b")])
+    let run = drives_there(showing(Area::Sidebar), [driven("b")])
         .send(Msg::ShowSession(there(), "b".into()))
         .send(Msg::TreeSelect(Some(Item::Environment(there()))))
         .send(Msg::EnvironmentRemoved(there()));
@@ -485,8 +434,8 @@ fn an_environment_no_longer_kept_drops_its_host_and_tabs_and_tells_the_window() 
     assert!(
         !run.last_effects().iter().any(|e| matches!(
             e,
-            Effect::Host {
-                request: Request::Stop { .. } | Request::Kill { .. },
+            Effect::Drive {
+                request: adroit_protocol::SessionRequest::Stop { .. },
                 ..
             }
         )),
@@ -496,9 +445,9 @@ fn an_environment_no_longer_kept_drops_its_host_and_tabs_and_tells_the_window() 
 
 #[test]
 fn the_environment_the_window_was_started_in_is_never_removed_from_it() {
-    use crate::testing::{shows_there, there};
+    use crate::testing::there;
 
-    let asked = shows_there(showing(Area::Sidebar), [session("b")])
+    let asked = drives_there(showing(Area::Sidebar), [driven("b")])
         .send(Msg::TreeSelect(Some(Item::Environment(here()))))
         .send(perform(Action::EnvironmentRemove, None, Probe::default()));
     assert_eq!(asked.state().overlays.confirm, None);
@@ -521,7 +470,7 @@ fn adding_an_environment_opens_its_sheet_from_anywhere() {
 
 #[test]
 fn the_settings_open_for_the_environment_of_the_selected_row_or_else_of_the_tab_shown() {
-    use crate::testing::{shows_there, there};
+    use crate::testing::there;
 
     let opened = |run: Scenario| {
         run.send(perform(Action::SettingsOpen, None, Probe::default()))
@@ -529,17 +478,13 @@ fn the_settings_open_for_the_environment_of_the_selected_row_or_else_of_the_tab_
             .to_vec()
     };
     let showing_there = || {
-        shows_there(showing(Area::Sidebar), [session("b")])
+        drives_there(showing(Area::Sidebar), [driven("b")])
             .send(Msg::ShowSession(there(), "b".into()))
     };
     // (where the keys are, the row selected, the environment)
     let cases = [
         (Area::Console, None, there()),
-        (
-            Area::Sidebar,
-            Some(Item::Session(here(), "a".into())),
-            here(),
-        ),
+        (Area::Sidebar, Some(driven_row("a")), here()),
         (Area::Sidebar, Some(Item::Environment(there())), there()),
     ];
     for (area, row, environment) in cases {
@@ -557,20 +502,16 @@ fn the_settings_open_for_the_environment_of_the_selected_row_or_else_of_the_tab_
 #[test]
 fn the_daemon_restart_is_asked_for_the_environment_of_the_selected_row_or_else_of_the_tab_shown() {
     use crate::overlay::confirm::Ask;
-    use crate::testing::{shows_there, there};
+    use crate::testing::there;
 
     let showing_there = || {
-        shows_there(showing(Area::Sidebar), [session("b")])
+        drives_there(showing(Area::Sidebar), [driven("b")])
             .send(Msg::ShowSession(there(), "b".into()))
     };
     // (where the keys are, the row selected, the environment)
     let cases = [
         (Area::Console, None, there()),
-        (
-            Area::Sidebar,
-            Some(Item::Session(here(), "a".into())),
-            here(),
-        ),
+        (Area::Sidebar, Some(driven_row("a")), here()),
         (Area::Sidebar, Some(Item::Environment(there())), there()),
     ];
     for (area, row, environment) in cases {
@@ -589,13 +530,13 @@ fn the_daemon_restart_is_asked_for_the_environment_of_the_selected_row_or_else_o
 #[test]
 fn the_gateway_restart_is_asked_for_this_computer_whatever_environment_is_shown() {
     use crate::overlay::confirm::Ask;
-    use crate::testing::{shows_there, there};
+    use crate::testing::there;
 
     for (area, row) in [
         (Area::Console, None),
         (Area::Sidebar, Some(Item::Environment(there()))),
     ] {
-        let run = shows_there(showing(Area::Sidebar), [session("b")])
+        let run = drives_there(showing(Area::Sidebar), [driven("b")])
             .send(Msg::ShowSession(there(), "b".into()))
             .send(Msg::TreeSelect(row.clone()))
             .send(Msg::Focus(area))
@@ -611,9 +552,9 @@ fn the_gateway_restart_is_asked_for_this_computer_whatever_environment_is_shown(
 
 #[test]
 fn an_environment_no_longer_kept_takes_its_daemon_s_banner_away() {
-    use crate::testing::{shows_there, there};
+    use crate::testing::there;
 
-    let run = shows_there(showing(Area::Sidebar), [session("b")])
+    let run = drives_there(showing(Area::Sidebar), [driven("b")])
         .send(Msg::DaemonStanding {
             environment: there(),
             note: Some("old".into()),
@@ -625,9 +566,9 @@ fn an_environment_no_longer_kept_takes_its_daemon_s_banner_away() {
 #[test]
 fn a_new_session_from_an_environment_s_heading_picks_where_it_works_in_that_environment() {
     use crate::picker::Picking;
-    use crate::testing::{shows_there, there};
+    use crate::testing::there;
 
-    let run = shows_there(showing(Area::Sidebar), [session("b")])
+    let run = drives_there(showing(Area::Sidebar), [driven("b")])
         .send(Msg::TreeSelect(Some(Item::Environment(there()))))
         .send(perform(Action::SessionNew, None, Probe::default()));
     assert!(
@@ -641,25 +582,22 @@ fn a_new_session_from_an_environment_s_heading_picks_where_it_works_in_that_envi
 /// `there()`, whose host says its home is `/home/there`, the keys in the
 /// tree on the heading of `heading`.
 fn on_heading(heading: EnvironmentId, there_says_home: bool) -> Scenario {
-    use crate::testing::{shows_there, there};
+    use crate::testing::there;
 
     let run = Scenario::new().send(Msg::Opened {
         environment: here(),
         home: "/home/here".into(),
     });
-    let run = shows_there(run.event(listing()), [session("b")]);
+    let run = drives_there(run.event(listing()), [driven("b")]);
     let run = if there_says_home {
         run.event_from(
             there(),
-            snapshot()
-                .seq(2)
-                .listed(listed().session(session("b")))
-                .with(|w| {
-                    w.config.configured = Some(adroit_protocol::Configured {
-                        home: "/home/there".into(),
-                        ..Default::default()
-                    })
-                }),
+            snapshot().seq(2).listed(listed()).with(|w| {
+                w.config.configured = Some(adroit_protocol::Configured {
+                    home: "/home/there".into(),
+                    ..Default::default()
+                })
+            }),
         )
     } else {
         run
@@ -704,9 +642,9 @@ fn a_shell_from_the_heading_of_a_work_machine_that_has_not_said_its_home_starts_
 #[test]
 fn renaming_from_an_environment_s_heading_edits_its_name_there_and_has_the_window_keep_it() {
     use crate::overlay::rename::{Place as RenamePlace, Rename};
-    use crate::testing::{shows_there, there};
+    use crate::testing::there;
 
-    let run = shows_there(showing(Area::Sidebar), [session("b")])
+    let run = drives_there(showing(Area::Sidebar), [driven("b")])
         .send(Msg::TreeSelect(Some(Item::Environment(there()))))
         .send(perform(Action::EnvironmentRename, None, Probe::default()));
     assert_eq!(
@@ -738,10 +676,10 @@ fn renaming_from_an_environment_s_heading_edits_its_name_there_and_has_the_windo
 #[test]
 fn retrying_and_pairing_again_go_to_the_environment_of_the_selected_heading_or_else_of_the_tab_shown()
  {
-    use crate::testing::{shows_there, there};
+    use crate::testing::there;
 
     let showing_there = || {
-        shows_there(showing(Area::Sidebar), [session("b")])
+        drives_there(showing(Area::Sidebar), [driven("b")])
             .send(Msg::ShowSession(there(), "b".into()))
     };
     let on_here = |run: Scenario| {
@@ -783,8 +721,8 @@ fn retrying_and_pairing_again_go_to_the_environment_of_the_selected_heading_or_e
     );
 }
 
-/// The workspace row of the repository the session `a` and the shell 7 run
-/// in.
+/// The workspace row of the repository the session `a` and the shell 7
+/// work in.
 fn workspace_row(run: &Scenario) -> Item {
     let tree = tree::listed(run.state().hosts.work(&here()));
     Item::Workspace(here(), tree.workspaces[0].root.clone())
@@ -811,10 +749,7 @@ fn removing_a_workspace_asks_first_naming_what_ends_and_then_ends_it_all() {
         panic!("{:?}", asked.state().overlays.confirm);
     };
     assert_eq!(environment, here());
-    assert_eq!(
-        sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
-        ["a"]
-    );
+    assert_eq!(sessions, ["a"]);
     assert_eq!(terminals, [7]);
     assert!(asked.last_effects().is_empty());
 
@@ -823,8 +758,9 @@ fn removing_a_workspace_asks_first_naming_what_ends_and_then_ends_it_all() {
         matches!(
             answered.last_effects(),
             [
-                Effect::Host {
-                    request: Request::Stop { session },
+                Effect::Drive {
+                    session,
+                    request: adroit_protocol::SessionRequest::Stop { .. },
                     ..
                 },
                 Effect::EndShell { id: 7, .. },
@@ -832,7 +768,7 @@ fn removing_a_workspace_asks_first_naming_what_ends_and_then_ends_it_all() {
                     request: Request::DropWorkspace { root },
                     ..
                 },
-            ] if session.id == "a" && root == std::path::Path::new("/r")
+            ] if session == "a" && root == std::path::Path::new("/r")
         ),
         "{:?}",
         answered.last_effects()
@@ -899,10 +835,7 @@ fn closing_a_worktree_asks_first_naming_what_ends_and_then_ends_it_all() {
         panic!("{:?}", asked.state().overlays.confirm);
     };
     assert_eq!(environment, here());
-    assert_eq!(
-        sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
-        ["a"]
-    );
+    assert_eq!(sessions, ["a"]);
     assert_eq!(terminals, [7]);
     assert!(asked.last_effects().is_empty());
 
@@ -911,12 +844,13 @@ fn closing_a_worktree_asks_first_naming_what_ends_and_then_ends_it_all() {
         matches!(
             answered.last_effects(),
             [
-                Effect::Host {
-                    request: Request::Stop { session },
+                Effect::Drive {
+                    session,
+                    request: adroit_protocol::SessionRequest::Stop { .. },
                     ..
                 },
                 Effect::EndShell { id: 7, .. },
-            ] if session.id == "a"
+            ] if session == "a"
         ),
         "{:?}",
         answered.last_effects()

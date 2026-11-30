@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use adroit_protocol::{Request, Typing};
+use adroit_protocol::Request;
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -13,7 +13,6 @@ use crate::actions::Action;
 use crate::chrome::panels::layout::Layout;
 use crate::content::{Opening, Tab, TerminalAsk, WindowId};
 use crate::details::Scroll;
-use crate::prompt::send::Taken;
 use crate::viewers::ViewerAction;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -172,11 +171,9 @@ pub enum Effect {
     /// Keep the content as this for the next run, each window by the name
     /// its tab is kept by.
     KeepContent(crate::content::Kept<String>),
-    /// Keep the panes and the images drawn of `environment` only of these
-    /// sessions and terminals.
+    /// Keep the panes of `environment` only of these terminals.
     KeepPanes {
         environment: EnvironmentId,
-        sessions: BTreeSet<String>,
         terminals: BTreeSet<u128>,
     },
     /// Bring back what the terminal host of `environment` took with it, by
@@ -190,12 +187,6 @@ pub enum Effect {
     LetGo {
         environment: EnvironmentId,
         ids: Vec<String>,
-    },
-    /// Continue this conversation, which an agent of `environment` kept, in
-    /// a new session there.
-    Resume {
-        environment: EnvironmentId,
-        past: adroit_model::Past,
     },
     /// Tell the user, outside the window, that these sessions started
     /// waiting, each by its name and what it waits for.
@@ -236,16 +227,6 @@ pub enum Effect {
     KeepImageFiles(Vec<PathBuf>),
     /// Run `action`, which `key` ran, where the keys are now.
     PerformKey(Action, Key),
-    /// Ask the session in this tab for its input with `Ctrl-g`.
-    AskInput(Tab),
-    /// Tell the window with [`crate::msg::Msg::AskInput`] after this long.
-    AskInputAfter(Duration),
-    /// Tell the window with [`crate::msg::Msg::PullLapsed`] after this long
-    /// that the request numbered `pull` lapsed.
-    LapsePull { pull: u64, after: Duration },
-    /// Tell the window with [`crate::msg::Msg::ComposeLapsed`] after this long
-    /// that the host was asked to compose the prompt numbered `asked`.
-    LapseCompose { asked: u64, after: Duration },
 
     // The prompt.
     /// Put the prompt sent one before, or one after when not `back`, among
@@ -263,9 +244,6 @@ pub enum Effect {
     /// with [`crate::msg::Msg::PromptTaken`], or
     /// [`crate::msg::Msg::PromptEmpty`] when it holds nothing.
     TakePrompt,
-    /// Send this to the session it was written for, telling the window with
-    /// [`crate::msg::Msg::PromptWent`] whether it went.
-    SendPrompt(Box<Taken>),
     /// Offer these after `@` in the prompt.
     PromptOffer(Vec<crate::complete::Offer>),
     /// Walk a path after `@` in the prompt from this worktree, or from
@@ -291,21 +269,6 @@ pub enum Effect {
         window: WindowId,
         action: ViewerAction,
     },
-    /// Tab pressed in the prompt as `key`: to Neovim, or to the session for
-    /// the prompt it suggests, once the window knows whether the prompt is
-    /// empty. `session` while a session's pane can take the key,
-    /// `hands_back` while that session hands its input back, `no_images`
-    /// while none is attached; `tab` is what the focused window shows.
-    TakeSuggestion {
-        key: Key,
-        session: bool,
-        hands_back: bool,
-        no_images: bool,
-        tab: Option<Tab>,
-    },
-    /// Type this into the program of the session `tab` shows, attaching to
-    /// it if need be.
-    TypeInto { tab: Tab, typing: Vec<Typing> },
     /// End the shell by this id of `environment` and close its windows.
     EndShell {
         environment: EnvironmentId,

@@ -133,10 +133,8 @@ pub fn link_sections(
             }
             Entry::Image(shot) => {
                 let (label, tag) = shown_shot(shot, worktree, home);
-                let (target, file) = match &shot.source {
-                    Source::File { path, .. } => (path.clone(), true),
-                    Source::Console { .. } => (label.clone(), false),
-                };
+                let Source::File { path, .. } = &shot.source;
+                let (target, file) = (path.clone(), true);
                 Some(LinkRow {
                     file,
                     thumb: shot.thumb.clone(),
@@ -340,7 +338,7 @@ mod tests {
     fn an_image_row_shows_its_small_copy_in_place_of_the_icon() {
         let thumb: Arc<str> = "data:image/png;base64,AA==".into();
         let shots = [
-            Shot::console(7, 64, 32, 2, Some(thumb.clone())),
+            Shot::file("/w/plot.png", Touch::Edited, Some(2), Some(thumb.clone())),
             Shot::file("/w/a.heic", Touch::Read, Some(1), None),
         ];
         let none = HashSet::new();
@@ -359,7 +357,7 @@ mod tests {
         assert_eq!(
             rows,
             [
-                ("Image 64 × 32", "drawn", false, Some(thumb)),
+                ("plot.png", "edited", true, Some(thumb)),
                 ("a.heic", "read", true, None),
             ]
         );

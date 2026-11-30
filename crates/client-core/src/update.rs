@@ -74,14 +74,6 @@ pub fn update(state: &mut ViewState, msg: Msg) -> Vec<Effect> {
         } => crate::driven::tui_failed(state, environment, session, error),
 
         Msg::Relist => state.hosts.ask_each(Request::Relist),
-        Msg::Typed {
-            environment,
-            inputs,
-            entered,
-        } => vec![Effect::Host {
-            environment,
-            request: Request::Typed { inputs, entered },
-        }],
         Msg::TerminalOpened {
             environment,
             terminal,
@@ -125,7 +117,6 @@ pub fn update(state: &mut ViewState, msg: Msg) -> Vec<Effect> {
         Msg::WindowFocus(id) => content::focus_window(state, id),
         Msg::TabShow(at) => content::show_tab(state, at),
         Msg::TabReveal(tab) => content::reveal(state, &tab),
-        Msg::Replace { from, to } => content::replace(&mut state.content, &from, to),
         Msg::ShellClosed { environment, id } => {
             let again = crate::driven::terminal_closed(state, &environment, id);
             let mut effects = content::shell_closed(
@@ -189,7 +180,6 @@ pub fn update(state: &mut ViewState, msg: Msg) -> Vec<Effect> {
         Msg::DraftOptions { tab, options } => {
             content::choose_options(&mut state.content, tab, options)
         }
-        Msg::PanesLive(live) => content::tell_live(&mut state.content, live),
 
         Msg::TreeSelect(row) => tree::select(&mut state.tree, row),
         Msg::TreeKey(key) => tree::press(&mut state.tree, key),
@@ -199,7 +189,6 @@ pub fn update(state: &mut ViewState, msg: Msg) -> Vec<Effect> {
         Msg::TreeFiltering(on) => tree::filtering(&mut state.tree, on),
         Msg::TreeEveryWorktree => tree::every_worktree(&mut state.tree, &state.hosts),
 
-        Msg::DetailsShown(told) => details::tell(&mut state.details, *told),
         Msg::DetailsTab(tab) => details::show_tab(&mut state.details, tab),
         Msg::DetailsTabStep(delta) => details::step_tab(&mut state.details, delta),
         Msg::DetailsShowComponent(c) => details::show_component(&mut state.details, c),
@@ -224,10 +213,6 @@ pub fn update(state: &mut ViewState, msg: Msg) -> Vec<Effect> {
             environment: content::shown_environment(state),
             request: Request::ReadAgain,
         }],
-        Msg::CommandsWanted => vec![Effect::Host {
-            environment: content::shown_environment(state),
-            request: Request::CommandsWanted,
-        }],
 
         Msg::PickerOpen => picker::open(state, picker::Purpose::Go),
         Msg::PickerAddOpen => picker::open(state, picker::Purpose::Add),
@@ -244,19 +229,12 @@ pub fn update(state: &mut ViewState, msg: Msg) -> Vec<Effect> {
         | Msg::Text { .. }
         | Msg::ImagePasted { .. }
         | Msg::FilesDropped(_)
-        | Msg::ConsoleTyped
-        | Msg::InputMayHold(_)
         | Msg::SequenceDropped
         | Msg::ConsoleSendNext
         | Msg::ConsolePassEveryKey
         | Msg::ReadingStarted
         | Msg::ReaderQuit
-        | Msg::PromptRuns(_)
-        | Msg::EditorAnswers
-        | Msg::AskInput
-        | Msg::InputAsked(_)
-        | Msg::PullLapsed(_)
-        | Msg::InputTaken) => console::update(state, msg),
+        | Msg::PromptRuns(_)) => console::update(state, msg),
 
         msg @ (Msg::Recall { .. }
         | Msg::PromptMode(..)
@@ -269,8 +247,7 @@ pub fn update(state: &mut ViewState, msg: Msg) -> Vec<Effect> {
         | Msg::PromptEmpty
         | Msg::PromptTaken(_)
         | Msg::PromptWent(_)
-        | Msg::PromptRetained
-        | Msg::ComposeLapsed(_)) => prompt::update(state, msg),
+        | Msg::PromptRetained) => prompt::update(state, msg),
 
         Msg::Perform { action, key, probe } => crate::perform::perform(state, action, key, &probe),
 

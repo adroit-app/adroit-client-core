@@ -1,5 +1,6 @@
 use crate::testing::here;
-use adroit_model::{Key, Process, Wait};
+use adroit_model::Key;
+use adroit_protocol::SessionRequest;
 
 use super::rename::Place as RenamePlace;
 use super::*;
@@ -10,14 +11,58 @@ use crate::effect::Effect;
 use crate::keymap::Context;
 use crate::msg::Msg;
 use crate::scenario::Scenario;
-use crate::testing::{listing, session, session_tab, there};
+use crate::testing::{REPO, driven, drives, drives_there, listing, session_tab, there};
 use crate::tree::nav::Item;
 
-/// A window listing the sessions `a` and `b`, showing `a`.
+/// A window whose server drives the sessions `a` and `b`, showing `a`.
 fn window() -> Scenario {
     Scenario::new()
-        .event(listing([session("a"), session("b")]))
+        .event(listing(Vec::<adroit_model::Session>::new()))
+        .send(drives([driven("a"), driven("b")]))
         .send(Msg::ShowSession(here(), "a".into()))
+}
+
+/// The row of the session `id` the server drives, which works in its own
+/// folder.
+fn driven_row(id: &str) -> Item {
+    Item::Driven(here(), format!("{REPO}/{id}").into(), id.into())
+}
+
+/// `effect` with the id of the request it sends to a session the server
+/// drives left out, as the window makes a new one for each.
+fn plain(effect: &Effect) -> Effect {
+    match effect {
+        Effect::Drive {
+            environment,
+            session,
+            request,
+        } => Effect::Drive {
+            environment: environment.clone(),
+            session: session.clone(),
+            request: match request {
+                SessionRequest::Stop { .. } => SessionRequest::Stop { id: String::new() },
+                SessionRequest::Forget { .. } => SessionRequest::Forget { id: String::new() },
+                SessionRequest::Rename { name, .. } => SessionRequest::Rename {
+                    id: String::new(),
+                    name: name.clone(),
+                },
+                other => other.clone(),
+            },
+        },
+        other => other.clone(),
+    }
+}
+
+fn drive(environment: EnvironmentId, session: &str, request: SessionRequest) -> Effect {
+    Effect::Drive {
+        environment,
+        session: session.into(),
+        request,
+    }
+}
+
+fn plain_effects(run: &Scenario) -> Vec<Effect> {
+    run.last_effects().iter().map(plain).collect()
 }
 
 fn held(name: &str) -> Msg {
@@ -110,7 +155,12 @@ fn the_menu_is_moved_through_round_its_ends_by_the_keys_that_move_in_a_list() {
     let len = {
         let run = open();
         let state = run.state();
-        menu_entries(state.overlays.menu.as_ref().unwrap(), &state.hosts).len()
+        menu_entries(
+            state.overlays.menu.as_ref().unwrap(),
+            &state.hosts,
+            &state.driven,
+        )
+        .len()
     };
     assert!(len > 1);
     // (keys pressed, the entry moved to)
@@ -135,9 +185,13 @@ fn enter_runs_the_menu_entry_moved_to_on_what_the_menu_was_opened_on() {
     let open = window().send(menu_on(target.clone()));
     let second = {
         let state = open.state();
-        menu_entries(state.overlays.menu.as_ref().unwrap(), &state.hosts)[1]
-            .action
-            .clone()
+        menu_entries(
+            state.overlays.menu.as_ref().unwrap(),
+            &state.hosts,
+            &state.driven,
+        )[1]
+        .action
+        .clone()
     };
     let run = open.send(held("j")).send(held("j")).send(held("Enter"));
     assert_eq!(run.state().overlays.menu, None);
@@ -167,39 +221,24 @@ fn a_key_bound_to_close_over_the_window_closes_every_overlay() {
 }
 
 fn stop_a() -> Effect {
-    Effect::Host {
+    drive(here(), "a", SessionRequest::Stop { id: String::new() })
+}
+
+fn stopping(id: &str) -> Ask {
+    Ask::Stop {
         environment: here(),
-        request: Request::Stop {
-            session: Box::new(session("a").build()),
-        },
+        id: id.into(),
+        title: format!("{id}-name"),
     }
 }
 
 #[test]
 fn a_question_is_answered_by_its_keys_and_holds_every_other() {
-    let stop = Ask::Stop(here(), session("a").build());
-    let process = Process {
-        pid: 7,
-        name: "node".into(),
-        ..Default::default()
-    };
-    let kill = Ask::KillProcess(here(), session("a").build(), process.clone());
+    let stop = stopping("a");
     // (asked, key, what answering asks done, whether it is still asked)
     let cases = [
         (stop.clone(), "y", Some(stop_a()), false),
         (stop.clone(), "Enter", Some(stop_a()), false),
-        (
-            kill,
-            "y",
-            Some(Effect::Host {
-                environment: here(),
-                request: Request::Kill {
-                    session: Box::new(session("a").build()),
-                    process,
-                },
-            }),
-            false,
-        ),
         (
             Ask::UpdateMachine(here(), "Here".into()),
             "y",
@@ -227,7 +266,7 @@ fn a_question_is_answered_by_its_keys_and_holds_every_other() {
         let run = window()
             .send(Msg::Confirm(Box::new(ask.clone())))
             .send(held(key));
-        assert_eq!(run.last_effects().first().cloned(), want, "{ask:?} {key}");
+        assert_eq!(run.last_effects().first().map(plain), want, "{ask:?} {key}");
         assert_eq!(
             run.state().overlays.confirm.is_some(),
             asked,
@@ -270,9 +309,9 @@ fn a_click_answers_as_the_keys_do() {
 fn ending_a_session_asks_of_the_selected_row_s_or_else_the_shown_one() {
     // (the row selected, from the tree, the session asked of)
     let cases = [
-        (Some(Item::Session(here(), "b".into())), true, Some("b")),
+        (Some(driven_row("b")), true, Some("b")),
         (Some(Item::Waiting(here(), "b".into())), true, Some("b")),
-        (Some(Item::Session(here(), "b".into())), false, Some("a")),
+        (Some(driven_row("b")), false, Some("a")),
         (None, true, Some("a")),
     ];
     for (row, selection, want) in cases {
@@ -280,7 +319,7 @@ fn ending_a_session_asks_of_the_selected_row_s_or_else_the_shown_one() {
             .send(Msg::TreeSelect(row.clone()))
             .send(Msg::ConfirmStop { selection });
         let asked = match &run.state().overlays.confirm {
-            Some(Ask::Stop(_, s)) => Some(s.id.as_str()),
+            Some(Ask::Stop { id, .. }) => Some(id.as_str()),
             _ => None,
         };
         assert_eq!(asked, want, "{row:?} {selection}");
@@ -290,25 +329,63 @@ fn ending_a_session_asks_of_the_selected_row_s_or_else_the_shown_one() {
 }
 
 #[test]
-fn ending_a_session_shown_from_another_environment_asks_that_environments_host() {
-    let there = adroit_model::EnvironmentId::new("there");
+fn ending_a_session_asks_by_its_title_and_yes_ends_it_on_its_server() {
+    let asked = window().send(Msg::ConfirmStop { selection: false });
+    assert_eq!(asked.state().overlays.confirm, Some(stopping("a")));
+    let run = asked.send(Msg::ConfirmAnswer(true));
+    assert_eq!(plain_effects(&run), [stop_a()]);
+}
+
+#[test]
+fn a_session_whose_driver_ended_is_asked_to_be_forgotten_and_yes_forgets_it() {
+    let asked = Scenario::new()
+        .send(drives([driven("a").ended()]))
+        .send(Msg::ShowSession(here(), "a".into()))
+        .send(Msg::ConfirmStop { selection: false });
+    assert_eq!(
+        asked.state().overlays.confirm,
+        Some(Ask::Forget {
+            environment: here(),
+            id: "a".into(),
+            title: "a-name".into(),
+        })
+    );
+    let run = asked.send(Msg::ConfirmAnswer(true));
+    assert_eq!(
+        plain_effects(&run),
+        [drive(
+            here(),
+            "a",
+            SessionRequest::Forget { id: String::new() }
+        )]
+    );
+}
+
+#[test]
+fn a_session_no_server_lists_is_not_asked_of() {
     let run = Scenario::new()
-        .event(listing([session("a").name("here-a")]))
-        .event_from(there.clone(), listing([session("a").name("there-a")]))
-        .send(crate::testing::show(crate::content::Tab::Session(
-            there.clone(),
+        .send(crate::testing::show(session_tab("gone")))
+        .send(Msg::ConfirmStop { selection: false });
+    assert_eq!(run.state().overlays.confirm, None);
+}
+
+#[test]
+fn ending_a_session_shown_from_another_environment_asks_that_environments_server() {
+    let run = drives_there(Scenario::new(), [driven("a").name("there-a")])
+        .send(drives([driven("a").name("here-a")]))
+        .send(crate::testing::show(crate::content::Tab::Driven(
+            there(),
             "a".into(),
         )))
         .send(Msg::ConfirmStop { selection: false })
         .send(Msg::ConfirmAnswer(true));
     assert_eq!(
-        run.last_effects(),
-        [Effect::Host {
-            environment: there,
-            request: Request::Stop {
-                session: Box::new(session("a").name("there-a").build()),
-            },
-        }]
+        plain_effects(&run),
+        [drive(
+            there(),
+            "a",
+            SessionRequest::Stop { id: String::new() }
+        )]
     );
 }
 
@@ -339,44 +416,80 @@ fn ended(id: &str, place: RenamePlace, commit: bool) -> Msg {
 }
 
 #[test]
-fn a_name_typed_and_kept_renames_the_session() {
+fn a_name_typed_and_kept_renames_the_session_on_its_server_from_its_tab_or_its_row() {
+    for (place, row) in [
+        (RenamePlace::Tab, None),
+        (RenamePlace::Sidebar, Some(driven_row("a"))),
+    ] {
+        let run = window()
+            .send(Msg::TreeSelect(row))
+            .send(renaming("a", place))
+            .send(typed("a", place, "new"))
+            .send(ended("a", place, true));
+        assert_eq!(run.state().overlays.rename, None, "{place:?}");
+        assert_eq!(
+            plain_effects(&run),
+            [drive(
+                here(),
+                "a",
+                SessionRequest::Rename {
+                    id: String::new(),
+                    name: "new".into(),
+                }
+            )],
+            "{place:?}"
+        );
+    }
+}
+
+#[test]
+fn a_name_another_session_of_the_environment_has_is_refused_with_a_word() {
     let run = window()
         .send(renaming("a", RenamePlace::Tab))
-        .send(typed("a", RenamePlace::Tab, "new"))
+        .send(typed("a", RenamePlace::Tab, "b-name"))
         .send(ended("a", RenamePlace::Tab, true));
-    assert_eq!(run.state().overlays.rename, None);
-    let Some(Effect::Host {
-        request: Request::Rename { id, name, was, .. },
-        ..
-    }) = run.last_effects().first()
-    else {
-        panic!("{:?}", run.last_effects());
-    };
+    assert!(
+        !run.last_effects()
+            .iter()
+            .any(|e| matches!(e, Effect::Drive { .. })),
+        "{:?}",
+        run.last_effects()
+    );
     assert_eq!(
-        (id.as_str(), name.as_str(), was.as_str()),
-        ("a", "new", "a-name")
+        run.state().chrome.status.line.as_deref(),
+        Some("Another session is called b-name already")
     );
 }
 
 #[test]
-fn a_name_emptied_and_kept_hands_the_session_s_naming_back_to_its_agent() {
-    let run = window()
-        .send(renaming("a", RenamePlace::Sidebar))
-        .send(typed("a", RenamePlace::Sidebar, "  "))
-        .send(ended("a", RenamePlace::Sidebar, true));
-    assert_eq!(
-        run.last_effects(),
-        [Effect::Host {
-            environment: here(),
-            request: Request::HandBackName { id: "a".into() },
-        }]
-    );
-
-    let cancelled = window()
+fn a_name_another_environment_s_session_has_is_no_clash() {
+    let run = drives_there(window(), [driven("c").name("taken")])
         .send(renaming("a", RenamePlace::Tab))
-        .send(typed("a", RenamePlace::Tab, ""))
-        .send(ended("a", RenamePlace::Tab, false));
-    assert!(cancelled.last_effects().is_empty());
+        .send(typed("a", RenamePlace::Tab, "taken"))
+        .send(ended("a", RenamePlace::Tab, true));
+    assert!(
+        plain_effects(&run).contains(&drive(
+            here(),
+            "a",
+            SessionRequest::Rename {
+                id: String::new(),
+                name: "taken".into(),
+            }
+        )),
+        "{:?}",
+        run.last_effects()
+    );
+}
+
+#[test]
+fn a_name_emptied_renames_nothing() {
+    for commit in [true, false] {
+        let run = window()
+            .send(renaming("a", RenamePlace::Sidebar))
+            .send(typed("a", RenamePlace::Sidebar, "  "))
+            .send(ended("a", RenamePlace::Sidebar, commit));
+        assert!(run.last_effects().is_empty(), "{commit}");
+    }
 }
 
 #[test]
@@ -412,8 +525,8 @@ fn a_name_given_up_unchanged_or_for_another_field_renames_nothing() {
         assert!(
             !run.last_effects().iter().any(|e| matches!(
                 e,
-                Effect::Host {
-                    request: Request::Rename { .. },
+                Effect::Drive {
+                    request: SessionRequest::Rename { .. },
                     ..
                 }
             )),
@@ -441,18 +554,6 @@ fn a_name_given_up_unchanged_or_for_another_field_renames_nothing() {
 }
 
 #[test]
-fn a_session_waiting_on_an_answer_is_answered_before_it_is_renamed() {
-    let run = Scenario::new()
-        .event(listing([session("a").waiting(Wait::Input)]))
-        .send(renaming("a", RenamePlace::Sidebar));
-    assert_eq!(run.state().overlays.rename, None);
-    assert_eq!(
-        run.state().chrome.status.line.as_deref(),
-        Some("Answer a-name first, then rename it")
-    );
-}
-
-#[test]
 fn a_name_being_typed_goes_with_the_row_or_the_tab_it_is_typed_in() {
     let tab = window().send(renaming("a", RenamePlace::Tab));
     assert!(tab.state().overlays.rename.is_some());
@@ -469,10 +570,7 @@ fn a_name_being_typed_goes_with_the_row_or_the_tab_it_is_typed_in() {
 fn a_menu_runs_its_entry_on_what_it_was_opened_on() {
     // (target, the area the keys go to)
     let cases = [
-        (
-            Target::Row(Item::Session(here(), "b".into())),
-            Area::Sidebar,
-        ),
+        (Target::Row(driven_row("b")), Area::Sidebar),
         (Target::Start(Item::Environment(here())), Area::Sidebar),
         (Target::Tab(session_tab("a")), Area::Console),
         (Target::Link { at: 0, file: false }, Area::Details),
@@ -491,13 +589,10 @@ fn a_menu_runs_its_entry_on_what_it_was_opened_on() {
         );
     }
     let row = window().send(Msg::MenuRun {
-        target: Target::Row(Item::Session(here(), "b".into())),
+        target: Target::Row(driven_row("b")),
         action: Action::SessionNew,
     });
-    assert_eq!(
-        row.state().tree.selected,
-        Some(Item::Session(here(), "b".into()))
-    );
+    assert_eq!(row.state().tree.selected, Some(driven_row("b")));
 }
 
 fn standing(environment: EnvironmentId, note: Option<&str>) -> Msg {
@@ -595,61 +690,46 @@ fn the_keys_help_takes_its_keys_by_the_bindings_the_chrome_holds() {
 }
 
 #[test]
-fn renaming_another_environment_s_session_asks_that_environment_s_host() {
-    let run = crate::testing::shows_there(window(), [session("a").name("there-a")])
+fn renaming_another_environment_s_session_asks_that_environment_s_server() {
+    let started = drives_there(window(), [driven("a").name("there-a")])
+        .send(Msg::ShowSession(there(), "a".into()))
         .send(Msg::RenameStart {
             environment: there(),
             id: "a".into(),
-            place: RenamePlace::Sidebar,
-        })
+            place: RenamePlace::Tab,
+        });
+    assert_eq!(
+        started
+            .state()
+            .overlays
+            .rename
+            .as_ref()
+            .map(|r| r.was.as_str()),
+        Some("there-a")
+    );
+    let run = started
         .send(Msg::RenameText {
             environment: there(),
             id: "a".into(),
-            place: RenamePlace::Sidebar,
+            place: RenamePlace::Tab,
             text: "new".into(),
         })
         .send(Msg::RenameEnd {
             environment: there(),
             id: "a".into(),
-            place: RenamePlace::Sidebar,
+            place: RenamePlace::Tab,
             commit: true,
         });
-    let Some(Effect::Host {
-        environment,
-        request: Request::Rename { name, was, .. },
-    }) = run.last_effects().first()
-    else {
-        panic!("{:?}", run.last_effects());
-    };
     assert_eq!(
-        (environment, name.as_str(), was.as_str()),
-        (&there(), "new", "there-a")
-    );
-}
-
-#[test]
-fn killing_a_process_of_another_environment_s_session_asks_that_environment_s_host() {
-    let process = Process {
-        pid: 7,
-        name: "node".into(),
-        ..Default::default()
-    };
-    let run = window()
-        .send(Msg::Confirm(Box::new(Ask::KillProcess(
+        plain_effects(&run),
+        [drive(
             there(),
-            session("a").build(),
-            process.clone(),
-        ))))
-        .send(Msg::ConfirmAnswer(true));
-    assert_eq!(
-        run.last_effects(),
-        [Effect::Host {
-            environment: there(),
-            request: Request::Kill {
-                session: Box::new(session("a").build()),
-                process,
-            },
-        }]
+            "a",
+            SessionRequest::Rename {
+                id: String::new(),
+                name: "new".into(),
+            }
+        )]
     );
 }
 
@@ -763,8 +843,8 @@ fn outdated_banner(run: &Scenario) -> Option<(EnvironmentId, String)> {
 /// A window that shows the environments `here` and `there`.
 fn shown_here_and_there() -> Scenario {
     Scenario::new()
-        .event_from(here(), listing([session("a")]))
-        .event_from(there(), listing([session("b")]))
+        .event_from(here(), listing(Vec::<adroit_model::Session>::new()))
+        .event_from(there(), listing(Vec::<adroit_model::Session>::new()))
 }
 
 fn outdated(environment: EnvironmentId, text: &str) -> Msg {
@@ -836,4 +916,92 @@ fn a_work_host_that_tells_of_failing_for_newer_state_raises_the_banner_too() {
         adroit_protocol::Event::Told(adroit_protocol::Told::Failure { text: text.clone() }),
     );
     assert_eq!(outdated_banner(&run), Some((there(), text)));
+}
+
+#[test]
+fn closing_a_worktree_ends_each_session_the_server_drives_there_and_its_terminals() {
+    let run = Scenario::new()
+        .event(
+            crate::testing::snapshot().listed(
+                adroit_protocol::testing::listed()
+                    .repo("/r")
+                    .worktree(adroit_model::testing::worktree("/r/x", "/r", "x"))
+                    .terminal(adroit_model::testing::shell(7, "/r/x")),
+            ),
+        )
+        .send(drives([
+            driven("a").dir("/r/x"),
+            driven("b").dir("/elsewhere"),
+        ]))
+        .send(Msg::Focus(Area::Sidebar))
+        .send(Msg::TreeSelect(Some(Item::Worktree(here(), "/r/x".into()))))
+        .send(Msg::Perform {
+            action: Action::WorktreeClose,
+            key: None,
+            probe: Box::default(),
+        });
+    let Some(Ask::CloseWorktree {
+        sessions,
+        terminals,
+        ..
+    }) = run.state().overlays.confirm.clone()
+    else {
+        panic!("{:?}", run.state().overlays.confirm);
+    };
+    assert_eq!((sessions, terminals), (vec!["a".to_string()], vec![7]));
+    let answered = run.send(Msg::ConfirmAnswer(true));
+    assert_eq!(
+        plain_effects(&answered),
+        [
+            drive(here(), "a", SessionRequest::Stop { id: String::new() }),
+            Effect::EndShell {
+                environment: here(),
+                id: 7,
+            },
+        ]
+    );
+}
+
+#[test]
+fn removing_a_workspace_ends_each_session_the_server_drives_and_each_terminal_in_it_then_drops_it()
+{
+    let run = Scenario::new()
+        .event(
+            crate::testing::snapshot().listed(
+                adroit_protocol::testing::listed()
+                    .repo("/r")
+                    .worktree(adroit_model::testing::worktree("/r/x", "/r", "x"))
+                    .terminal(adroit_model::testing::shell(7, "/r/x")),
+            ),
+        )
+        .send(drives([
+            driven("a").dir("/r/x"),
+            driven("b").dir("/elsewhere"),
+        ]))
+        .send(Msg::Focus(Area::Sidebar))
+        .send(Msg::TreeSelect(Some(Item::Workspace(here(), "/r".into()))))
+        .send(Msg::Perform {
+            action: Action::WorkspaceRemove,
+            key: None,
+            probe: Box::default(),
+        });
+    let Some(Ask::RemoveWorkspace { sessions, .. }) = run.state().overlays.confirm.clone() else {
+        panic!("{:?}", run.state().overlays.confirm);
+    };
+    assert_eq!(sessions, vec!["a".to_string()]);
+    let answered = run.send(Msg::ConfirmAnswer(true));
+    assert_eq!(
+        plain_effects(&answered),
+        [
+            drive(here(), "a", SessionRequest::Stop { id: String::new() }),
+            Effect::EndShell {
+                environment: here(),
+                id: 7,
+            },
+            Effect::Host {
+                environment: here(),
+                request: Request::DropWorkspace { root: "/r".into() },
+            },
+        ]
+    );
 }

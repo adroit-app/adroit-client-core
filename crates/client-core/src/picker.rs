@@ -339,18 +339,23 @@ pub(crate) fn press(state: &mut ViewState, key: &Key) -> Vec<Effect> {
         Some(Action::OverlayUp) => -1,
         _ => return Vec::new(),
     };
-    let len = rows_len(&state.picker, &state.hosts, &state.tree);
+    let len = rows_len(&state.picker, &state.hosts, &state.tree, &state.driven);
     if let Some(open) = &mut state.picker.open {
         open.list_mut().step(delta, len);
     }
     Vec::new()
 }
 
-fn rows_len(view: &PickerView, hosts: &Hosts, tree: &TreeView) -> usize {
+fn rows_len(
+    view: &PickerView,
+    hosts: &Hosts,
+    tree: &TreeView,
+    driven: &crate::driven::DrivenView,
+) -> usize {
     match &view.open {
         Some(Picking::Go(p)) => go_rows(p, &view.home, hosts, tree).len(),
         Some(Picking::Resume(r)) => {
-            resume::rows(r, &view.home, hosts.work(&r.environment)).map_or(0, |r| r.len())
+            resume::rows(r, &view.home, hosts.work(&r.environment), driven).map_or(0, |r| r.len())
         }
         Some(Picking::Interrupted(w)) => interrupted::rows(w, &view.home, hosts).len(),
         None => 0,

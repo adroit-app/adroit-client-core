@@ -231,7 +231,7 @@ mod tests {
         for row in [
             Item::Heading(here(), "/r".into(), Heading::Sessions),
             Item::Worktree(here(), "/r".into()),
-            Item::Session(here(), "a".into()),
+            Item::Driven(here(), "/r".into(), "a".into()),
         ] {
             assert_eq!(Naming::at(&row, Kind::File), None, "{row:?}");
         }

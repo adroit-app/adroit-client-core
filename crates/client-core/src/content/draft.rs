@@ -112,7 +112,7 @@ mod tests {
         assert!(can_choose(None));
         assert!(can_choose(Some(&Tab::draft(here(), "/project"))));
         for tab in [
-            Tab::Session(here(), "running".into()),
+            Tab::Driven(here(), "running".into()),
             Tab::Terminal(here(), 1),
         ] {
             assert!(!can_choose(Some(&tab)));

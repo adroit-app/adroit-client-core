@@ -1,13 +1,11 @@
 //! Plain questions about the tree: where a session is, whether it is still
 //! listed, the tree narrowed to a name, where a row works.
 
-use std::collections::HashSet;
 use std::path::Path;
 
 use adroit_model::{Session, Tree};
 
 use super::Item;
-use crate::content::Tab;
 use crate::picker::fuzzy::Query;
 use crate::tree::Place;
 
@@ -15,22 +13,6 @@ use crate::tree::Place;
 pub fn find<'a>(tree: &'a Tree, id: &str) -> Option<(&'a Path, &'a Session)> {
     tree.find(id)
         .map(|(_, wt, s)| (wt.worktree.path.as_path(), s))
-}
-
-/// Whether the session `id` names is no longer listed.
-pub fn is_gone(sessions: &[Session], id: &str) -> bool {
-    !sessions.iter().any(|s| s.id == id)
-}
-
-/// Tabs kept for what they show, those of sessions no longer listed left out.
-pub fn followed(sessions: &[Session], tabs: &HashSet<Tab>) -> HashSet<Tab> {
-    tabs.iter()
-        .filter(|tab| match tab {
-            Tab::Session(_, id) => !is_gone(sessions, id),
-            _ => true,
-        })
-        .cloned()
-        .collect()
 }
 
 /// Whether `name` is kept by the filter `text`, as [`narrowed`] keeps a
@@ -79,7 +61,7 @@ pub fn narrowed(tree: &Tree, text: &str) -> Tree {
 pub fn place_of(tree: &Tree, item: &Item) -> Option<Place> {
     let at = |worktree: &Path| Place::at(item.environment(), worktree);
     match item {
-        Item::Waiting(_, id) | Item::Session(_, id) => find(tree, id).map(|(p, _)| at(p)),
+        Item::Waiting(_, id) => find(tree, id).map(|(p, _)| at(p)),
         Item::Terminal(_, id) => tree.terminal(*id).map(|(_, _, s)| at(&s.cwd)),
         Item::Worktree(_, path)
         | Item::Heading(_, path, _)
@@ -102,12 +84,4 @@ pub fn place_of(tree: &Tree, item: &Item) -> Option<Place> {
             main.or(ws.worktrees.first()).map(|w| at(&w.worktree.path))
         }
     }
-}
-
-/// The sessions running in a worktree, for the tabs above the console.
-pub fn sessions_in<'a>(tree: &'a Tree, place: &Place) -> Vec<&'a Session> {
-    tree.worktrees()
-        .filter(|w| w.worktree.path == place.worktree)
-        .flat_map(|w| w.sessions.iter())
-        .collect()
 }

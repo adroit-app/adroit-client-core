@@ -203,8 +203,8 @@ mod tests {
 
     #[test]
     fn a_failed_send_restores_images_to_its_tab_before_any_new_attachments() {
-        let a = Some(Tab::Session(here(), "a".into()));
-        let b = Some(Tab::Session(here(), "b".into()));
+        let a = Some(Tab::Driven(here(), "a".into()));
+        let b = Some(Tab::Driven(here(), "b".into()));
         let mut images = Attachments::default();
         images.show(a.clone());
         images.add(vec!["/one.png".into()]);
@@ -227,8 +227,8 @@ mod tests {
         images.show(Some(Tab::draft(here(), "/src")));
         assert_eq!(images.current(), &[PathBuf::from("/one.png")]);
         assert!(images.saved().is_empty());
-        images.close(Some(Tab::Session(here(), "old".into())));
-        images.show(Some(Tab::Session(here(), "old".into())));
+        images.close(Some(Tab::Driven(here(), "old".into())));
+        images.show(Some(Tab::Driven(here(), "old".into())));
         assert_eq!(images.current(), &[PathBuf::from("/one.png")]);
     }
 
@@ -247,8 +247,8 @@ mod tests {
 
     #[test]
     fn attachments_follow_tabs_close_with_the_prompt_and_survive_reopening() {
-        let a = Some(Tab::Session(here(), "a".into()));
-        let b = Some(Tab::Session(here(), "b".into()));
+        let a = Some(Tab::Driven(here(), "a".into()));
+        let b = Some(Tab::Driven(here(), "b".into()));
         let mut images = Attachments::default();
         images.show(a.clone());
         images.add(vec!["/a.png".into()]);

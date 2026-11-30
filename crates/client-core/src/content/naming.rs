@@ -2,10 +2,10 @@
 
 use std::path::Path;
 
-use adroit_model::{SessionCode, TerminalSession, Tree};
+use adroit_model::{SessionCode, TerminalSession};
 
 use super::Tab;
-use crate::tree::nav;
+use crate::driven::DrivenView;
 
 /// The last part of `path`, as a file is called.
 pub fn file_name(path: &Path) -> String {
@@ -16,13 +16,10 @@ pub fn file_name(path: &Path) -> String {
 }
 
 /// What `thing` is called in a tab and on its windows.
-pub fn thing_name(tree: &Tree, terminals: &[TerminalSession], thing: &Tab) -> String {
+pub fn thing_name(terminals: &[TerminalSession], thing: &Tab) -> String {
     match thing {
         // Its name is the server's, which the window looks up apart.
         Tab::Driven(_, id) => id.chars().take(8).collect(),
-        Tab::Session(_, id) => nav::find(tree, id)
-            .map(|(_, s)| s.name.clone())
-            .unwrap_or_else(|| id.clone()),
         Tab::Terminal(_, id) => terminals
             .iter()
             .find(|s| s.id == *id)
@@ -30,58 +27,49 @@ pub fn thing_name(tree: &Tree, terminals: &[TerminalSession], thing: &Tab) -> St
             .unwrap_or_default(),
         Tab::Draft { .. } => "new session".into(),
         Tab::Viewer(_, path) | Tab::Editor(_, path) => file_name(path),
-        Tab::Drawn { width, height, .. } => format!("Image {width} × {height}"),
         Tab::GitHub { number, .. } => format!("#{number}"),
     }
 }
 
 /// The code the session `thing` shows keeps, for a tab that shows a session
 /// that has one.
-pub fn thing_code(tree: &Tree, thing: &Tab) -> Option<SessionCode> {
+pub fn thing_code(driven: &DrivenView, thing: &Tab) -> Option<SessionCode> {
     match thing {
-        Tab::Session(_, id) => nav::find(tree, id).and_then(|(_, s)| s.code.clone()),
+        Tab::Driven(environment, id) => driven
+            .get(environment, id)?
+            .summary
+            .code
+            .as_deref()?
+            .parse()
+            .ok(),
         _ => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::testing::here;
+    use crate::testing::{driven, drives, here};
     use adroit_model::testing;
 
     use super::*;
 
     #[test]
-    fn a_thing_is_called_by_its_session_s_shell_s_or_file_s_name_and_a_drawn_image_by_its_size() {
-        let tree = testing::tree()
-            .session(testing::session("a").name("fix").cwd("/r"))
-            .build();
+    fn a_thing_is_called_by_its_shell_s_or_file_s_name_and_a_session_by_the_start_of_its_id() {
         let shell = TerminalSession {
             name: "zsh".into(),
             ..testing::shell(7, "/r")
         };
         // (thing, its name)
         let cases = [
-            (Tab::Session(here(), "a".into()), "fix"),
-            (Tab::Session(here(), "gone".into()), "gone"),
+            (Tab::Driven(here(), "0123456789".into()), "01234567"),
             (Tab::Terminal(here(), 7), "zsh"),
             (Tab::Terminal(here(), 8), ""),
             (Tab::draft(here(), "/r"), "new session"),
             (Tab::Viewer(here(), "/r/src/a.rs".into()), "a.rs"),
-            (
-                Tab::Drawn {
-                    environment: here(),
-                    session: "a".into(),
-                    id: 1,
-                    width: 64,
-                    height: 32,
-                },
-                "Image 64 × 32",
-            ),
         ];
         for (thing, want) in cases {
             assert_eq!(
-                thing_name(&tree, std::slice::from_ref(&shell), &thing),
+                thing_name(std::slice::from_ref(&shell), &thing),
                 want,
                 "{thing:?}"
             );
@@ -90,18 +78,16 @@ mod tests {
 
     #[test]
     fn a_tab_shows_the_code_of_the_session_it_shows_and_nothing_else_has_one() {
-        let tree = testing::tree()
-            .session(testing::session("a").code("k7f3").cwd("/r"))
-            .session(testing::session("b").cwd("/r"))
-            .build();
-        let code = |thing| thing_code(&tree, &thing).map(|c| c.to_string());
+        let mut state = crate::state::ViewState::default();
+        crate::update::step(&mut state, drives([driven("a").code("k7f3"), driven("b")]));
+        let code = |thing| thing_code(&state.driven, &thing).map(|c| c.to_string());
 
         assert_eq!(
-            code(Tab::Session(here(), "a".into())).as_deref(),
+            code(Tab::Driven(here(), "a".into())).as_deref(),
             Some("k7f3")
         );
-        assert_eq!(code(Tab::Session(here(), "b".into())), None);
-        assert_eq!(code(Tab::Session(here(), "gone".into())), None);
+        assert_eq!(code(Tab::Driven(here(), "b".into())), None);
+        assert_eq!(code(Tab::Driven(here(), "gone".into())), None);
         assert_eq!(code(Tab::Terminal(here(), 7)), None);
     }
 }

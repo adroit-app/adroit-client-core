@@ -183,34 +183,12 @@
 "Ctrl+u" = "scroll.half_up"
 
 [console]
-"Enter" = "console.send"
-"Ctrl+Enter" = "console.send Enter"
-"ArrowUp" = "prompt.history_prev"
-"ArrowDown" = "prompt.history_next"
-"ArrowLeft" = "console.send"
-"ArrowRight" = "console.send"
-"Tab" = "console.send"
-"Shift+Tab" = "console.send"
-"F2" = "console.send"
-"Ctrl+l" = "console.send"
-"Ctrl+p" = "prompt.history_prev"
-"Ctrl+n" = "prompt.history_next"
-"Ctrl+o" = "console.send"
-"Ctrl+t" = "console.send"
-"Ctrl+_" = "console.send"
-"Ctrl+-" = "console.send Ctrl+_"
-"Ctrl+c" = "console.send Escape"
-"g Ctrl+c" = "console.send Ctrl+c"
-"Ctrl+g Ctrl+o" = "console.send_next"
-"Ctrl+g i" = "console.pass_every_key"
-"Ctrl+g Ctrl+i" = "console.pass_every_key"
 "i" = "prompt.write"
 "a" = "prompt.write"
 "I" = "prompt.write"
 "A" = "prompt.write"
 "o" = "prompt.write"
 "O" = "prompt.write"
-"X" = "session.stop"
 
 [conversation]
 "i" = "prompt.write"
@@ -222,9 +200,6 @@
 "Ctrl+c" = "session.interrupt"
 "X" = "session.stop"
 "T" = "session.tui"
-
-[console.claude]
-"Tab" = "prompt.write"
 
 [prompt]
 "Mod+i" = "prompt.images"

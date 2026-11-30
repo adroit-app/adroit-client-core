@@ -1,10 +1,11 @@
 //! What a right click on a sidebar row, a tab or a link of the details
 //! panel's overview offers: the actions its keys would run there.
 
-use adroit_model::{EnvironmentId, Session};
+use adroit_model::EnvironmentId;
 
 use crate::actions::{Action, Group};
 use crate::content::Tab;
+use crate::driven::Driven;
 use crate::tree::nav::{Heading, Item};
 
 /// What a menu was opened on.
@@ -47,7 +48,7 @@ fn offer(action: Action) -> (Action, &'static str) {
 /// says where the environment of a heading works.
 pub fn entries(
     target: &Target,
-    session: Option<&Session>,
+    session: Option<&Driven>,
     own: &EnvironmentId,
     reach: Reach,
 ) -> Vec<(Action, &'static str)> {
@@ -76,14 +77,12 @@ pub fn entries(
     let close_tab = offer(Action::TabClose);
     let stop_terminal = offer(Action::TerminalStop);
     match target {
-        Target::Tab(Tab::Driven(_, _)) => vec![close_tab],
         Target::Row(Item::Gathered(row)) => {
             entries(&Target::Row((**row).clone()), session, own, reach)
         }
-        Target::Row(Item::Session(_, _) | Item::Waiting(_, _)) => opens
+        Target::Row(Item::Driven(..) | Item::Waiting(_, _)) => opens
             .into_iter()
             .chain(rename)
-            .chain([copy_name])
             .chain(here)
             .chain([close])
             .chain(ending)
@@ -137,7 +136,6 @@ pub fn entries(
                 .chain(here)
                 .collect()
         }
-        Target::Row(Item::Driven(..)) => opens.into_iter().chain(here).collect(),
         Target::Row(Item::GitHubFailed(..)) => here.into_iter().collect(),
         Target::Row(Item::Environment(environment)) => {
             let machine = matches!(reach, Reach::Machine { .. });
@@ -161,16 +159,16 @@ pub fn entries(
             .chain([offer(Action::WorkspaceAdd)])
             .collect(),
         Target::Start(_) => here.into_iter().collect(),
-        Target::Tab(Tab::Session(_, _)) => [close_tab]
+        Target::Tab(Tab::Driven(_, _)) => [close_tab]
             .into_iter()
             .chain(rename)
             .chain(ending)
             .collect(),
         Target::Tab(Tab::Terminal(_, _)) => vec![close_tab, stop_terminal],
         Target::Tab(Tab::Draft { .. }) => Vec::new(),
-        Target::Tab(
-            Tab::Viewer(_, _) | Tab::Editor(_, _) | Tab::Drawn { .. } | Tab::GitHub { .. },
-        ) => vec![close_tab],
+        Target::Tab(Tab::Viewer(_, _) | Tab::Editor(_, _) | Tab::GitHub { .. }) => {
+            vec![close_tab]
+        }
         Target::Link { file, .. } => [Action::CursorGo, Action::CursorCopy]
             .map(offer)
             .into_iter()
@@ -183,7 +181,7 @@ pub fn entries(
 /// its row in the table of actions puts it in.
 pub fn groups(
     target: &Target,
-    session: Option<&Session>,
+    session: Option<&Driven>,
     own: &EnvironmentId,
     reach: Reach,
 ) -> Vec<Vec<(Action, &'static str)>> {

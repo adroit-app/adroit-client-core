@@ -10,11 +10,11 @@ use crate::msg::Msg;
 use crate::prompt::drafts::Drafts;
 use crate::prompt::images::Attachments;
 use crate::scenario::Scenario;
-use crate::testing::{SnapshotBuilder, session, session_tab};
+use crate::testing::{driven, drives, session_tab, snapshot};
 
-/// The host listing the one session `a`, in `/r/a`.
-fn listing() -> SnapshotBuilder {
-    crate::testing::listing([session("a")])
+/// The server driving the one session `a`, in `/r/a`.
+fn listing() -> Msg {
+    drives([driven("a")])
 }
 
 /// The host's answer to the `asked`th request for the prompts sent in
@@ -47,7 +47,8 @@ fn recall(back: bool) -> Msg {
 #[test]
 fn stepping_through_the_prompts_sent_asks_the_host_for_the_project_s_and_puts_its_answer_in() {
     let run = Scenario::new()
-        .event(listing())
+        .event(snapshot())
+        .send(listing())
         .send(Msg::ShowSession(here(), "a".into()))
         .send(recall(true));
     assert_eq!(
@@ -155,15 +156,15 @@ fn a_stopped_sessions_unsent_input_stays_saved_under_its_original_identity() {
     let saved_text = drafts.saved(&visible);
     let saved_images = images.saved();
     assert_eq!(
-        saved_text.get("session:root-a").map(String::as_str),
+        saved_text.get("driven:root-a").map(String::as_str),
         Some("preserve-final draft")
     );
     assert_eq!(
-        saved_text.get("session:root-b").map(String::as_str),
+        saved_text.get("driven:root-b").map(String::as_str),
         Some("root-b draft")
     );
     assert_eq!(
-        saved_images.get("session:root-a"),
+        saved_images.get("driven:root-a"),
         Some(&vec![PathBuf::from("/root-a.png")])
     );
     let mut recovered = Drafts::restored(saved_text, &here());
@@ -233,7 +234,8 @@ fn closing_an_ephemeral_draft_keeps_its_text_and_images_accessible_to_the_next_c
 
 fn shown_with_images() -> Scenario {
     Scenario::new()
-        .event(listing())
+        .event(snapshot())
+        .send(listing())
         .send(Msg::ShowSession(here(), "a".into()))
         .send(Msg::Focus(crate::content::Area::Prompt))
         .send(Msg::PromptImages(vec![
@@ -277,19 +279,11 @@ fn images_attached_or_taken_away_leave_none_selected() {
 }
 
 mod sending {
-    use adroit_model::{Agent, State, Wait};
+    use adroit_model::Agent;
 
     use super::*;
-    use crate::content::Area;
-    use crate::prompt::send::{COMPOSE_WAIT, Taken};
-    use crate::testing::{patch, show};
-    use adroit_protocol::{Composed, Typing};
-
-    /// The host listing the one session `a` in `state`, named as a draft
-    /// starting there would first be named.
-    fn listed(state: State) -> SnapshotBuilder {
-        crate::testing::listing([session("a").name("a").state(state)])
-    }
+    use crate::prompt::send::Taken;
+    use crate::testing::show;
 
     fn written(tab: Tab, text: &str) -> Taken {
         Taken {
@@ -300,44 +294,10 @@ mod sending {
         }
     }
 
-    /// The steps the host composes in these tests.
-    fn typed() -> Vec<Typing> {
-        vec![Typing::Key {
-            name: "Enter".into(),
-        }]
-    }
-
-    /// A host that composes each prompt as a shell line or not, with an
-    /// image missing or not.
-    fn composing(shell: bool, image_missing: bool) -> Scenario {
-        let mut seq = 1;
-        Scenario::answering(move |request| match request {
-            Request::Compose { asked, .. } => {
-                seq += 1;
-                vec![
-                    patch(seq)
-                        .change(PromptChange::Composed {
-                            composed: Composed {
-                                asked: *asked,
-                                shell,
-                                image_missing,
-                                typing: typed(),
-                            },
-                        })
-                        .into(),
-                ]
-            }
-            _ => Vec::new(),
-        })
-    }
-
-    fn sending(state: State, tab: Tab) -> Scenario {
-        sending_with(state, tab, false, false)
-    }
-
-    fn sending_with(state: State, tab: Tab, shell: bool, image_missing: bool) -> Scenario {
-        composing(shell, image_missing)
-            .event(listed(state))
+    fn sending(tab: Tab) -> Scenario {
+        Scenario::new()
+            .event(snapshot())
+            .send(listing())
             .send(show(tab))
             .send(Msg::PromptSend)
     }
@@ -352,23 +312,6 @@ mod sending {
             .collect()
     }
 
-    /// What the last message asked of the host and the window to send.
-    fn sends(run: &Scenario) -> Vec<Effect> {
-        run.last_effects()
-            .iter()
-            .filter(|e| {
-                matches!(
-                    e,
-                    Effect::Host {
-                        request: Request::Compose { .. },
-                        ..
-                    } | Effect::SendPrompt(_)
-                )
-            })
-            .cloned()
-            .collect()
-    }
-
     fn restored(run: &Scenario) -> bool {
         run.last_effects()
             .iter()
@@ -377,139 +320,51 @@ mod sending {
 
     #[test]
     fn a_prompt_is_taken_once_while_it_is_on_its_way() {
-        let run = sending(State::Idle, session_tab("a"));
+        let run = sending(session_tab("a"));
         assert_eq!(run.last_effects(), [Effect::TakePrompt]);
         let again = run.send(Msg::PromptSend);
         assert!(again.last_effects().is_empty());
         let empty = again.send(Msg::PromptEmpty).send(Msg::PromptSend);
         assert_eq!(empty.last_effects(), [Effect::TakePrompt]);
-        let shell = sending(State::Idle, Tab::Terminal(here(), 1));
+        let shell = sending(Tab::Terminal(here(), 1));
         assert!(shell.last_effects().is_empty());
     }
 
     #[test]
-    fn a_prompt_that_cannot_go_is_put_back_with_a_word_why() {
-        let session = session_tab("a");
+    fn a_draft_s_prompt_holding_only_its_name_is_put_back_with_a_word_why() {
         let draft = Tab::draft(here(), "/r/a");
-        let image = |t: Taken| Taken {
-            images: vec!["/a.png".into()],
-            ..t
-        };
-        // (session's state, taken, the host composes a shell line, an image
-        // missing, the notice)
-        let cases = [
-            (
-                State::Waiting(Wait::Permission),
-                written(session.clone(), "go"),
-                false,
-                false,
-                "Answer the session above first; your message waits here",
-            ),
-            (
-                State::Idle,
-                image(written(session.clone(), "!ls")),
-                true,
-                false,
-                "Images cannot be sent with a shell command",
-            ),
-            (
-                State::Idle,
-                image(written(session.clone(), "see")),
-                false,
-                true,
-                "An attached image is unavailable; remove it or paste it again",
-            ),
-            (
-                State::Idle,
-                written(draft.clone(), "name: fixer\n"),
-                false,
-                false,
-                "Write what the session is to do below its name",
-            ),
-        ];
-        for (state, taken, shell, missing, notice) in cases {
-            let tab = taken.tab.clone().unwrap();
-            let run = sending_with(state, tab, shell, missing)
-                .send(Msg::PromptTaken(Box::new(taken.clone())));
-            assert_eq!(notices(&run), [notice.to_string()], "{taken:?}");
-            assert!(restored(&run), "{taken:?}");
-            assert_eq!(run.state().prompt.sending, None);
-        }
-        let waited = sending(State::Waiting(Wait::Permission), session.clone())
-            .send(Msg::PromptTaken(Box::new(written(session, "go"))));
-        assert_eq!(waited.state().content.focus, Area::Console);
+        let taken = written(draft.clone(), "name: fixer\n");
+        let run = sending(draft).send(Msg::PromptTaken(Box::new(taken.clone())));
+        assert_eq!(
+            notices(&run),
+            ["Write what the session is to do below its name".to_string()],
+        );
+        assert!(restored(&run));
+        assert_eq!(run.state().prompt.sending, None);
     }
 
     #[test]
-    fn a_prompt_for_a_session_is_handed_over_and_put_back_if_it_did_not_go() {
-        let session = session_tab("a");
-        let taken = written(session.clone(), "fix it");
-        let run = sending(State::Idle, session).send(Msg::PromptTaken(Box::new(taken.clone())));
-        let composed = Taken {
-            typing: typed(),
-            ..taken.clone()
-        };
-        assert_eq!(
-            sends(&run),
-            [
-                Effect::Host {
-                    environment: here(),
-                    request: Request::Compose {
-                        asked: 1,
-                        agent: Agent::Claude,
-                        text: "fix it".into(),
-                        images: Vec::new(),
-                    },
-                },
-                Effect::SendPrompt(Box::new(composed)),
-            ]
+    fn a_prompt_for_a_session_goes_to_it_as_written_with_nothing_asked_of_the_host() {
+        let taken = written(session_tab("a"), "fix it");
+        let run = sending(session_tab("a")).send(Msg::PromptTaken(Box::new(taken)));
+        assert!(
+            run.last_effects().iter().any(|e| matches!(
+                e,
+                Effect::Drive {
+                    request: adroit_protocol::SessionRequest::Prompt { text, .. },
+                    ..
+                } if text == "fix it"
+            )),
+            "{:?}",
+            run.last_effects()
         );
-        assert_eq!(
-            run.send(Msg::PromptWent(true)).last_effects(),
-            [Effect::PromptSent]
+        assert!(
+            !run.last_effects()
+                .iter()
+                .any(|e| matches!(e, Effect::Host { .. })),
+            "{:?}",
+            run.last_effects()
         );
-        let failed = sending(State::Idle, session_tab("a"))
-            .send(Msg::PromptTaken(Box::new(taken.clone())))
-            .send(Msg::PromptWent(false));
-        assert_eq!(
-            failed.last_effects(),
-            [Effect::PromptRestore {
-                tab: taken.tab,
-                text: taken.text,
-                images: Vec::new(),
-            }]
-        );
-    }
-
-    #[test]
-    fn a_prompt_the_host_does_not_compose_in_time_is_put_back_with_a_word_why() {
-        let session = session_tab("a");
-        let taken = written(session.clone(), "fix it");
-        let silent = || {
-            Scenario::answering(|_| Vec::new())
-                .event(listed(State::Idle))
-                .send(show(session.clone()))
-                .send(Msg::PromptSend)
-                .send(Msg::PromptTaken(Box::new(taken.clone())))
-        };
-        assert!(silent().last_effects().contains(&Effect::LapseCompose {
-            asked: 1,
-            after: COMPOSE_WAIT,
-        }));
-        let lapsed = silent().send(Msg::ComposeLapsed(1));
-        assert_eq!(
-            notices(&lapsed),
-            ["The work host did not answer; your message waits here".to_string()]
-        );
-        assert!(restored(&lapsed));
-        assert_eq!(lapsed.state().prompt.sending, None);
-        // One composed in time, or asked before, lapses without a word.
-        let composed = sending(State::Idle, session_tab("a"))
-            .send(Msg::PromptTaken(Box::new(taken.clone())))
-            .send(Msg::ComposeLapsed(1));
-        assert!(composed.last_effects().is_empty());
-        let earlier = silent().send(Msg::ComposeLapsed(0));
-        assert!(earlier.last_effects().is_empty());
     }
 }
 
@@ -527,7 +382,8 @@ fn the_prompt_shows_what_is_written_for_what_the_focused_window_shows() {
     let run = Scenario::new().send(Msg::Focus(crate::content::Area::Console));
     assert!(shown(&run).is_empty());
     let run = run
-        .event(listing())
+        .event(snapshot())
+        .send(listing())
         .send(Msg::ShowSession(here(), "a".into()));
     assert_eq!(shown(&run), [Some(session_tab("a"))]);
     let run = run.send(Msg::Focus(crate::content::Area::Prompt));
@@ -535,7 +391,7 @@ fn the_prompt_shows_what_is_written_for_what_the_focused_window_shows() {
 }
 
 #[test]
-fn the_prompt_s_neovim_is_offered_the_sessions_and_the_middle_s_files_each_time_they_change() {
+fn the_prompt_s_neovim_is_offered_the_middle_s_files_each_time_they_change() {
     use crate::complete::Offer;
     use adroit_protocol::{PlaceChange, PlaceRead};
     let offers = |run: &Scenario| -> Vec<Effect> {
@@ -546,14 +402,15 @@ fn the_prompt_s_neovim_is_offered_the_sessions_and_the_middle_s_files_each_time_
             .collect()
     };
     let shown = Scenario::new()
-        .event(listing())
+        .event(snapshot())
+        .send(listing())
         .send(Msg::ShowSession(here(), "a".into()));
     assert!(offers(&shown).is_empty(), "no Neovim runs to offer them");
     let runs = shown.send(Msg::PromptRuns(true));
     assert_eq!(
         offers(&runs),
         [
-            Effect::PromptOffer(vec![Offer::session("a-name")]),
+            Effect::PromptOffer(Vec::new()),
             Effect::PromptRoot(Some("/r/a".into())),
         ]
     );
@@ -566,15 +423,12 @@ fn the_prompt_s_neovim_is_offered_the_sessions_and_the_middle_s_files_each_time_
     });
     assert_eq!(
         offers(&read),
-        [Effect::PromptOffer(vec![
-            Offer::session("a-name"),
-            Offer::file("src/lib.rs"),
-        ])]
+        [Effect::PromptOffer(vec![Offer::file("src/lib.rs")])]
     );
-    let typed = read.send(Msg::ConsoleTyped);
-    assert!(offers(&typed).is_empty());
+    let unchanged = read.send(Msg::Focus(crate::content::Area::Prompt));
+    assert!(offers(&unchanged).is_empty());
     // A Neovim started again is offered them again.
-    let again = typed
+    let again = unchanged
         .send(Msg::PromptRuns(false))
         .send(Msg::PromptRuns(true));
     assert_eq!(offers(&again).len(), 2);
@@ -610,12 +464,15 @@ fn commands_offered(run: &Scenario) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// A draft shown in `/r/a`, whose session would start there.
+fn drafting() -> Msg {
+    crate::testing::show(Tab::draft(here(), "/r/a"))
+}
+
 #[test]
-fn the_host_is_asked_for_the_commands_of_the_agent_and_directory_shown() {
+fn the_host_is_asked_for_the_commands_of_the_agent_and_worktree_of_a_draft_shown() {
     use adroit_protocol::CommandsSight;
-    let run = Scenario::new()
-        .event(listing())
-        .send(Msg::ShowSession(here(), "a".into()));
+    let run = Scenario::new().send(drafting());
     assert_eq!(
         run.state().hosts.own().watched.commands,
         Some(CommandsSight {
@@ -624,21 +481,42 @@ fn the_host_is_asked_for_the_commands_of_the_agent_and_directory_shown() {
             dir: "/r/a".into(),
         })
     );
-    let run = run.send(Msg::CommandsWanted);
+}
+
+#[test]
+fn a_session_the_server_drives_is_offered_the_commands_it_says_it_takes_and_the_host_reads_none() {
+    use adroit_protocol::{EventKind, SessionEvent, SessionReply};
+    let run = Scenario::new()
+        .event(snapshot())
+        .send(listing())
+        .send(Msg::ShowSession(here(), "a".into()))
+        .send(Msg::PromptRuns(true));
+    assert_eq!(run.state().hosts.own().watched.commands, None);
+    let run = run.send(Msg::Driven {
+        environment: here(),
+        session: "a".into(),
+        reply: SessionReply::Event(SessionEvent {
+            seq: 1,
+            at: 0,
+            kind: EventKind::Meta {
+                model: None,
+                permission_mode: None,
+                commands: Some(vec!["/compact".into(), "review".into()]),
+                conversation: None,
+            },
+        }),
+    });
     assert_eq!(
-        run.last_effects(),
-        [Effect::Host {
-            environment: here(),
-            request: Request::CommandsWanted,
-        }]
+        commands_offered(&run).last(),
+        Some(&vec!["compact".to_string(), "review".into()])
     );
 }
 
 #[test]
 fn the_prompt_is_offered_the_commands_read_for_what_is_shown_once_each() {
     let run = Scenario::new()
-        .event(listing())
-        .send(Msg::ShowSession(here(), "a".into()))
+        .event(snapshot())
+        .send(drafting())
         .send(Msg::PromptRuns(true))
         .tell(commands("/elsewhere", &["stale"]))
         .tell(commands("/r/a", &["compact"]))
@@ -660,13 +538,16 @@ fn the_prompt_is_offered_the_commands_read_for_what_is_shown_once_each() {
 }
 
 #[test]
-fn a_session_s_history_and_commands_are_asked_in_the_login_it_runs_in() {
-    let run = Scenario::new()
-        .event(crate::testing::listing([
-            session("a").profile("claude-work", Some("/w"))
-        ]))
-        .send(Msg::ShowSession(here(), "a".into()))
-        .send(recall(true));
+fn a_session_s_history_is_asked_in_the_login_its_profile_runs_in() {
+    const PROFILES: &str = "profile = \"claude\"\n[[profiles]]\nid = \"claude\"\nagent = \"claude\"\n[[profiles]]\nid = \"claude-work\"\nname = \"Work\"\nagent = \"claude\"\nhome = \"/w\"\n";
+    let run =
+        Scenario::new()
+            .event(snapshot().with(|w| {
+                w.config.settings = Some(crate::config::testing::settings_file(PROFILES))
+            }))
+            .send(drives([driven("a").profile("claude-work")]))
+            .send(Msg::ShowSession(here(), "a".into()))
+            .send(recall(true));
     assert!(matches!(
            run.last_effects(),
            [Effect::Host {
@@ -674,16 +555,17 @@ fn a_session_s_history_and_commands_are_asked_in_the_login_it_runs_in() {
     ..
     }] if home.as_deref() == Some(std::path::Path::new("/w"))
        ));
-    let sight = run.state().hosts.own().watched.commands.clone().unwrap();
-    assert_eq!(sight.home.as_deref(), Some(std::path::Path::new("/w")));
 }
 
 #[test]
 fn another_environment_s_tab_has_its_commands_asked_of_and_offered_from_that_environment() {
-    use crate::testing::{shows_there, there};
-    let run = shows_there(Scenario::new().event(listing()), [session("b")])
-        .send(Msg::ShowSession(there(), "b".into()))
-        .send(Msg::PromptRuns(true));
+    use crate::testing::{drives_there, show, there};
+    let run = drives_there(
+        Scenario::new().event(snapshot()).send(listing()),
+        Vec::<adroit_protocol::SessionSummary>::new(),
+    )
+    .send(show(Tab::draft(there(), "/r/b")))
+    .send(Msg::PromptRuns(true));
     let watched = |environment| {
         run.state()
             .hosts
@@ -693,15 +575,7 @@ fn another_environment_s_tab_has_its_commands_asked_of_and_offered_from_that_env
     };
     assert_eq!(watched(there()), Some("/r/b".into()));
     assert_eq!(watched(here()), None);
-    let wanted = run.send(Msg::CommandsWanted);
-    assert_eq!(
-        wanted.last_effects(),
-        [Effect::Host {
-            environment: there(),
-            request: Request::CommandsWanted,
-        }]
-    );
-    let offered = wanted
+    let offered = run
         .tell(commands("/r/b", &["here-only"]))
         .tell_from(there(), commands("/r/b", &["compact"]));
     assert_eq!(commands_offered(&offered), [vec!["compact".to_string()]]);

@@ -42,7 +42,6 @@ pub enum Item {
     Gathered(Box<Item>),
     /// A heading of a worktree, holding the rows of one kind.
     Heading(EnvironmentId, PathBuf, Heading),
-    Session(EnvironmentId, String),
     /// A session the server drives through its agent's protocol, by id, in
     /// the worktree it works in, or else in its own folder.
     Driven(EnvironmentId, PathBuf, String),
@@ -92,7 +91,6 @@ impl Item {
             | Item::Worktree(environment, _)
             | Item::Across(environment, ..)
             | Item::Heading(environment, ..)
-            | Item::Session(environment, _)
             | Item::Driven(environment, ..)
             | Item::Terminal(environment, _)
             | Item::File { environment, .. }

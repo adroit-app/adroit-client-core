@@ -1,6 +1,8 @@
 //! What an action does where the keys are now: what a binding runs, and
 //! what a click on a row's, a tab's or the menu bar's entry runs.
 
+use std::path::PathBuf;
+
 use adroit_model::Key;
 use adroit_protocol::Request;
 
@@ -58,7 +60,7 @@ pub(crate) fn perform(
     }
     // The focused window's viewer takes the viewer's actions.
     if area == Area::Console
-        && let Some(tab @ (Tab::Viewer(_, _) | Tab::Drawn { .. } | Tab::GitHub { .. })) = &thing
+        && let Some(tab @ (Tab::Viewer(_, _) | Tab::GitHub { .. })) = &thing
         && let Some(action) = ViewerAction::of(&action)
         && let Some(window) = state.content.windows.focused_window()
     {
@@ -150,13 +152,7 @@ pub(crate) fn perform(
             vec![Effect::PromptKey(key)]
         }
         Action::ConsoleSend(chord) => match chord.map(|c| c.key()).or(key) {
-            Some(key) if pane => {
-                let mut effects = vec![Effect::PaneKey(key)];
-                // Control keys fill the input too: Up brings back an earlier
-                // prompt, Ctrl-_ undoes a clear.
-                effects.extend(step(state, Msg::ConsoleTyped));
-                effects
-            }
+            Some(key) if pane => vec![Effect::PaneKey(key)],
             _ => Vec::new(),
         },
         Action::ConsoleSendNext => step(state, Msg::ConsoleSendNext),
@@ -175,7 +171,6 @@ pub(crate) fn perform(
         | Action::PromptWrite
         | Action::PromptSend
         | Action::PromptImages
-        | Action::PromptTakeSuggestion
         | Action::HistoryPrev
         | Action::HistoryNext
             if !shows_prompt(thing.as_ref()) =>
@@ -195,20 +190,6 @@ pub(crate) fn perform(
             effects
         }
         Action::PromptSend => step(state, Msg::PromptSend),
-        Action::PromptTakeSuggestion if prompt_runs => {
-            let hands_back = state.console.answers
-                && matches!(&thing, Some(Tab::Session(environment, id))
-                    if state.hosts.session(environment, id)
-                        .is_some_and(|(_, s)| s.adroit_editor));
-            vec![Effect::TakeSuggestion {
-                key: key.unwrap_or_else(|| Key::new("Tab")),
-                session: pane,
-                hands_back,
-                no_images: state.prompt.images.is_empty(),
-                tab: thing,
-            }]
-        }
-        Action::PromptTakeSuggestion => Vec::new(),
         Action::PromptImages => step(state, Msg::ImagesChoose),
         Action::HistoryPrev | Action::HistoryNext => {
             let agent = content::agent_of(state, thing.as_ref());
@@ -242,9 +223,6 @@ pub(crate) fn perform(
             let mut effects = step(state, Msg::TreeSelect(above));
             effects.push(end);
             effects
-        }
-        Action::SessionStop if !on_list && matches!(thing, Some(Tab::Driven(..))) => {
-            crate::driven::stop(state).unwrap_or_default()
         }
         Action::SessionTui => crate::driven::open_tui(state),
         Action::SessionInterrupt => crate::driven::interrupt(state),
@@ -282,13 +260,13 @@ pub(crate) fn perform(
         },
         Action::SessionRename => {
             let chosen = match cur.as_ref().map(Item::own) {
-                Some(Item::Session(environment, id) | Item::Waiting(environment, id))
+                Some(Item::Driven(environment, _, id) | Item::Waiting(environment, id))
                     if on_list =>
                 {
                     Some((environment.clone(), id.clone()))
                 }
                 _ => match &thing {
-                    Some(Tab::Session(environment, id)) => Some((environment.clone(), id.clone())),
+                    Some(Tab::Driven(environment, id)) => Some((environment.clone(), id.clone())),
                     _ => None,
                 },
             };
@@ -387,7 +365,7 @@ pub(crate) fn perform(
         Action::CursorCopy => {
             let copied = cur.as_ref().and_then(|item| {
                 let terminals = tree::terminals(state.hosts.work(item.environment()));
-                nav::copied(item, state.tree.narrowed(item.environment()), terminals)
+                nav::copied(item, terminals)
             });
             let (text, what) = match copied {
                 Some(nav::Copied::Path(p)) => (p.display().to_string(), "path"),
@@ -445,7 +423,7 @@ pub(crate) fn perform(
         },
         Action::WaitingNext | Action::WaitingPrev => {
             let current = match cur.as_ref().map(Item::own) {
-                Some(Item::Waiting(environment, id) | Item::Session(environment, id)) => {
+                Some(Item::Waiting(environment, id) | Item::Driven(environment, _, id)) => {
                     Some((environment, id.as_str()))
                 }
                 _ => None,
@@ -547,7 +525,18 @@ pub(crate) fn perform(
                 let Some(ws) = tree.workspaces.iter().find(|ws| ws.root == root) else {
                     return Vec::new();
                 };
-                let sessions: Vec<_> = ws.sessions().cloned().collect();
+                let worktrees: Vec<PathBuf> =
+                    tree.worktrees().map(|w| w.worktree.path.clone()).collect();
+                let sessions: Vec<String> = ws
+                    .worktrees
+                    .iter()
+                    .flat_map(|w| {
+                        state
+                            .driven
+                            .in_worktree(&environment, &w.worktree.path, &worktrees)
+                    })
+                    .map(|d| d.summary.id.clone())
+                    .collect();
                 let terminals: Vec<_> = ws
                     .worktrees
                     .iter()
@@ -577,8 +566,15 @@ pub(crate) fn perform(
                 let Some(w) = tree.worktrees().find(|w| w.worktree.path == path) else {
                     return Vec::new();
                 };
+                let worktrees: Vec<PathBuf> =
+                    tree.worktrees().map(|w| w.worktree.path.clone()).collect();
+                let sessions: Vec<String> = state
+                    .driven
+                    .in_worktree(&environment, &path, &worktrees)
+                    .map(|d| d.summary.id.clone())
+                    .collect();
                 // Nothing runs, so nothing holds the row up.
-                if w.sessions.is_empty() && w.terminals.is_empty() {
+                if sessions.is_empty() && w.terminals.is_empty() {
                     return Vec::new();
                 }
                 let name = w.worktree.branch.clone().unwrap_or_else(|| {
@@ -589,7 +585,7 @@ pub(crate) fn perform(
                 });
                 let ask = Ask::CloseWorktree {
                     name,
-                    sessions: w.sessions.clone(),
+                    sessions,
                     terminals: w.terminals.iter().map(|t| t.id).collect(),
                     environment,
                 };

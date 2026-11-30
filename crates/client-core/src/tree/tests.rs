@@ -6,7 +6,9 @@ use super::*;
 use crate::actions::Action;
 use crate::msg::Msg;
 use crate::scenario::Scenario;
-use crate::testing::{self, listing, patch, session, session_tab, shell, show_in};
+use crate::testing::{
+    self, driven, drives_in, listing, patch, session, session_tab, shell, show_in,
+};
 
 fn rows(run: &Scenario) -> Vec<Item> {
     run.state().tree.rows().to_vec()
@@ -48,7 +50,7 @@ fn leaving_the_sidebar_or_opening_a_menu_stops_typing_into_the_filter() {
         Msg::MenuOpen {
             x: 0.0,
             y: 0.0,
-            target: Target::Row(Item::Session(here(), "a".into())),
+            target: Target::Row(Item::Driven(here(), "/r".into(), "a".into())),
             reach: crate::overlay::context_menu::Reach::Here,
         },
     ];
@@ -91,13 +93,22 @@ fn a_finished_session_is_seen_once_shown_while_the_user_is_in_the_window() {
 
 #[test]
 fn the_rows_are_built_from_what_the_host_lists() {
-    let run = Scenario::new().event(listing([
-        session("a").cwd("/r"),
-        session("b").cwd("/r/w").waiting(Wait::Permission),
-    ]));
+    let run = Scenario::new()
+        .event(listing([
+            session("a").cwd("/r"),
+            session("b").cwd("/r/w").waiting(Wait::Permission),
+        ]))
+        .send(drives_in(
+            here(),
+            [driven("a").dir("/r"), driven("b").dir("/r/w")],
+        ));
     let got = rows(&run);
     assert!(got.contains(&Item::Workspace(here(), "/r".into())));
-    assert!(got.contains(&Item::Gathered(Box::new(Item::Session(here(), "a".into())))));
+    assert!(got.contains(&Item::Gathered(Box::new(Item::Driven(
+        here(),
+        "/r".into(),
+        "a".into()
+    )))));
     assert_eq!(got.last(), Some(&Item::Waiting(here(), "b".into())));
     assert_eq!(run.state().tree.waiting().len(), 1);
 }
@@ -119,10 +130,14 @@ fn the_filter_narrows_the_rows_and_the_waiting_ones() {
             session("apple").cwd("/r"),
             session("berry").cwd("/r").waiting(Wait::Permission),
         ]))
+        .send(drives_in(
+            here(),
+            [driven("apple").dir("/r"), driven("berry").dir("/r")],
+        ))
         .send(Msg::TreeFilter("app".into()));
     let got = rows(&run);
-    assert!(got.contains(&Item::Session(here(), "apple".into())));
-    assert!(!got.contains(&Item::Session(here(), "berry".into())));
+    assert!(got.contains(&Item::Driven(here(), "/r".into(), "apple".into())));
+    assert!(!got.contains(&Item::Driven(here(), "/r".into(), "berry".into())));
     assert!(run.state().tree.narrowed_waiting().is_empty());
     assert_eq!(run.state().tree.waiting().len(), 1);
 }
@@ -132,32 +147,35 @@ fn a_folded_workspace_hides_its_rows_until_unfolded() {
     let ws = Item::Workspace(here(), "/r".into());
     let run = Scenario::new()
         .event(listing([session("a").cwd("/r")]))
+        .send(drives_in(here(), [driven("a").dir("/r")]))
         .send(Msg::TreeFold {
             row: ws.clone(),
             open: false,
         });
     assert_eq!(rows(&run), [Item::Environment(here()), ws.clone()]);
     let unfolded = run.send(Msg::TreeFoldToggle(ws));
-    assert!(rows(&unfolded).contains(&Item::Session(here(), "a".into())));
+    assert!(rows(&unfolded).contains(&Item::Driven(here(), "/r".into(), "a".into())));
 }
 
 #[test]
 fn a_workspace_where_nothing_runs_is_listed_folded() {
     let notes = Item::Workspace(here(), "/notes".into());
-    let run = Scenario::new().event(
-        testing::snapshot().listed(
-            testing::listed()
-                .session(session("a").cwd("/r"))
-                .kept("/notes"),
-        ),
-    );
+    let run = Scenario::new()
+        .event(
+            testing::snapshot().listed(
+                testing::listed()
+                    .session(session("a").cwd("/r"))
+                    .kept("/notes"),
+            ),
+        )
+        .send(drives_in(here(), [driven("a").dir("/r")]));
     let after = |run: &Scenario| {
         let got = rows(run);
         let at = got.iter().position(|r| *r == notes).unwrap();
         got.get(at + 1).cloned()
     };
     assert_eq!(after(&run), Some(Item::Workspace(here(), "/r".into())));
-    assert!(rows(&run).contains(&Item::Session(here(), "a".into())));
+    assert!(rows(&run).contains(&Item::Driven(here(), "/r".into(), "a".into())));
     let unfolded = run.send(Msg::TreeFoldToggle(notes.clone()));
     assert_ne!(after(&unfolded), Some(Item::Workspace(here(), "/r".into())));
 }
@@ -167,14 +185,19 @@ fn the_keys_move_the_selection_through_the_rows() {
     let base = || {
         Scenario::new()
             .event(listing([session("a").cwd("/r")]))
-            .send(Msg::TreeSelect(Some(Item::Session(here(), "a".into()))))
+            .send(drives_in(here(), [driven("a").dir("/r")]))
+            .send(Msg::TreeSelect(Some(Item::Driven(
+                here(),
+                "/r".into(),
+                "a".into(),
+            ))))
     };
     let all = rows(&base());
     let first = all.first().cloned();
     let last = all.last().cloned();
     let at = all
         .iter()
-        .position(|r| *r == Item::Session(here(), "a".into()))
+        .position(|r| *r == Item::Driven(here(), "/r".into(), "a".into()))
         .unwrap();
     // (key, row selected after)
     let cases = [
@@ -194,7 +217,12 @@ fn the_fold_key_folds_an_open_node_or_else_the_one_it_sits_under() {
     let heading = Item::Heading(here(), "/r".into(), Heading::Sessions);
     let run = Scenario::new()
         .event(listing([session("a").cwd("/r")]))
-        .send(Msg::TreeSelect(Some(Item::Session(here(), "a".into()))))
+        .send(drives_in(here(), [driven("a").dir("/r")]))
+        .send(Msg::TreeSelect(Some(Item::Driven(
+            here(),
+            "/r".into(),
+            "a".into(),
+        ))))
         .send(Msg::TreeKey(Key::Fold));
     assert_eq!(selected(&run), Some(heading.clone()));
     assert!(!run.state().tree.folds.is_open(&heading));
@@ -206,6 +234,7 @@ fn with_src() -> (Scenario, Item) {
     let files = Item::Heading(here(), "/r".into(), Heading::Files);
     let run = Scenario::new()
         .event(listing([session("a").cwd("/r")]))
+        .send(drives_in(here(), [driven("a").dir("/r")]))
         .send(Msg::TreeFold {
             row: files,
             open: true,
@@ -288,7 +317,7 @@ fn a_file_s_row_takes_the_filer_s_keys_before_the_tree_s() {
     assert_eq!(on(None, "l"), Some(Action::FilerInto));
     assert_eq!(on(None, "!"), Some(Action::FilerHidden));
     // Off the files, the tree's own `!` lists every worktree.
-    let session = Some(Item::Session(here(), "a".into()));
+    let session = Some(Item::Driven(here(), "/r".into(), "a".into()));
     assert_eq!(on(session, "!"), Some(Action::WorktreesToggle));
 }
 
@@ -324,10 +353,14 @@ fn going_into_an_open_node_selects_its_first_row_and_keeps_it_open() {
     let heading = Item::Heading(here(), "/r".into(), Heading::Sessions);
     let run = Scenario::new()
         .event(listing([session("a").cwd("/r")]))
+        .send(drives_in(here(), [driven("a").dir("/r")]))
         .send(Msg::TreeSelect(Some(heading.clone())))
         .send(Msg::TreeKey(Key::Into));
     assert!(run.state().tree.folds.is_open(&heading));
-    assert_eq!(selected(&run), Some(Item::Session(here(), "a".into())));
+    assert_eq!(
+        selected(&run),
+        Some(Item::Driven(here(), "/r".into(), "a".into()))
+    );
 }
 
 #[test]
@@ -352,24 +385,43 @@ fn moving_away_before_a_directory_is_read_stays_where_it_went() {
 fn a_selected_row_that_leaves_gives_way_to_its_other_row() {
     let run = Scenario::new()
         .event(listing([session("a").cwd("/r").waiting(Wait::Permission)]))
+        .send(drives_in(here(), [driven("a").dir("/r")]))
         .send(show_in(session_tab("a"), "/r"))
         .send(Msg::TreeSelect(Some(Item::Waiting(here(), "a".into()))))
         .event(patch(2).listed(testing::listed().sessions([session("a").cwd("/r")])));
-    assert_eq!(selected(&run), Some(Item::Session(here(), "a".into())));
+    assert_eq!(
+        selected(&run),
+        Some(Item::Driven(here(), "/r".into(), "a".into()))
+    );
 }
 
 #[test]
 fn a_row_selected_ahead_of_being_listed_stays_until_it_is() {
     let run = Scenario::new()
         .event(listing([session("a").cwd("/r")]))
+        .send(drives_in(here(), [driven("a").dir("/r")]))
         .send(show_in(session_tab("a"), "/r"))
-        .send(Msg::TreeSelect(Some(Item::Session(here(), "new".into()))));
-    assert_eq!(selected(&run), Some(Item::Session(here(), "new".into())));
-    let listed = run
-        .event(patch(2).listed(
+        .send(Msg::TreeSelect(Some(Item::Driven(
+            here(),
+            "/r".into(),
+            "new".into(),
+        ))));
+    assert_eq!(
+        selected(&run),
+        Some(Item::Driven(here(), "/r".into(), "new".into()))
+    );
+    let listed =
+        run.event(patch(2).listed(
             testing::listed().sessions([session("a").cwd("/r"), session("new").cwd("/r")]),
+        ))
+        .send(drives_in(
+            here(),
+            [driven("a").dir("/r"), driven("new").dir("/r")],
         ));
-    assert_eq!(selected(&listed), Some(Item::Session(here(), "new".into())));
+    assert_eq!(
+        selected(&listed),
+        Some(Item::Driven(here(), "/r".into(), "new".into()))
+    );
 }
 
 #[test]
@@ -377,10 +429,10 @@ fn the_selection_follows_the_window_unless_moved_by_hand() {
     let sessions = vec![session("a").cwd("/r"), session("b").cwd("/r")];
     // (selection before the switch, selection after it)
     let cases = [
-        (None, Some(Item::Session(here(), "b".into()))),
+        (None, Some(Item::Driven(here(), "/r".into(), "b".into()))),
         (
-            Some(Item::Session(here(), "a".into())),
-            Some(Item::Session(here(), "b".into())),
+            Some(Item::Driven(here(), "/r".into(), "a".into())),
+            Some(Item::Driven(here(), "/r".into(), "b".into())),
         ),
         (
             Some(Item::Workspace(here(), "/r".into())),
@@ -390,6 +442,10 @@ fn the_selection_follows_the_window_unless_moved_by_hand() {
     for (before, after) in cases {
         let run = Scenario::new()
             .event(listing(sessions.clone()))
+            .send(drives_in(
+                here(),
+                [driven("a").dir("/r"), driven("b").dir("/r")],
+            ))
             .send(show_in(session_tab("a"), "/r"))
             .send(Msg::TreeSelect(before.clone()))
             .send(show_in(session_tab("b"), "/r"));
@@ -405,7 +461,8 @@ fn the_rows_are_the_work_of_the_window_s_environment() {
             home: Default::default(),
             environment: here.clone(),
         })
-        .event(listing([session("a").cwd("/r")]));
+        .event(listing([session("a").cwd("/r")]))
+        .send(drives_in(here.clone(), [driven("a").dir("/r")]));
     assert!(!rows(&run).is_empty());
     assert!(rows(&run).iter().all(|row| row.environment() == &here));
 }
@@ -415,6 +472,7 @@ fn the_host_keeps_read_the_files_the_rows_list() {
     let files = Item::Heading(here(), "/r".into(), Heading::Files);
     let run = Scenario::new()
         .event(listing([session("a").cwd("/r")]))
+        .send(drives_in(here(), [driven("a").dir("/r")]))
         .send(Msg::TreeFold {
             row: files.clone(),
             open: true,
@@ -475,6 +533,7 @@ fn the_host_keeps_read_the_listings_on_github_the_rows_hold_open() {
     let pulls = Item::GitHub(here(), "/r".into(), Listing::Pulls);
     let run = Scenario::new()
         .event(listing([session("a").cwd("/r")]))
+        .send(drives_in(here(), [driven("a").dir("/r")]))
         .event(patch(2).change(on_github()));
     assert!(rows(&run).contains(&pulls));
     assert!(sights(&run).last().is_none_or(|s| s.github.is_empty()));
@@ -499,6 +558,7 @@ fn opening_a_pull_request_or_an_issue_shows_it_in_a_tab_of_its_own_in_its_reposi
     for remote in [false, true] {
         let mut run = Scenario::new()
             .event(listing([session("a").cwd("/r")]))
+            .send(drives_in(here(), [driven("a").dir("/r")]))
             .event(patch(2).change(on_github()));
         if remote {
             run = run.send(Msg::OnWorkMachine(here()));
@@ -531,6 +591,7 @@ fn opening_a_pull_request_or_an_issue_shows_it_in_a_tab_of_its_own_in_its_reposi
 fn a_pull_request_s_tab_is_named_by_its_title_where_the_window_shows_it() {
     let run = Scenario::new()
         .event(listing([session("a").cwd("/r")]))
+        .send(drives_in(here(), [driven("a").dir("/r")]))
         .event(patch(2).change(on_github()))
         .send(Msg::OpenRow {
             item: Item::GitHubItem(here(), "/r".into(), Listing::Pulls, 7),
@@ -576,6 +637,7 @@ fn the_status_line_says_why_the_sessions_cannot_be_listed_while_they_cannot() {
 fn the_header_names_where_the_focused_window_is() {
     let run = Scenario::new()
         .event(listing([session("a").cwd("/r")]))
+        .send(drives_in(here(), [driven("a").dir("/r")]))
         .send(show_in(session_tab("a"), "/r"));
     let got = crumbs(
         &run.state().content.showing(),
@@ -586,7 +648,7 @@ fn the_header_names_where_the_focused_window_is() {
         Some(Crumbs {
             workspace: Some(("r".into(), false)),
             worktree: "/r".into(),
-            target: "a-name".into(),
+            target: "a".into(),
         })
     );
     let nothing = run.send(Msg::Window(crate::actions::Action::TabClose));
@@ -609,22 +671,10 @@ fn a_tab_is_placed_in_the_worktree_its_thing_is_in() {
     let place = |w: &str| Some(Place::at(&here(), w));
     // (tab, its place)
     let cases = [
-        (Tab::Session(here(), "a".into()), place("/r/w")),
-        (Tab::Session(here(), "gone".into()), None),
         (Tab::Terminal(here(), 7), place("/r/w/src")),
         (Tab::draft(here(), PathBuf::from("/x")), place("/x")),
         (Tab::Viewer(here(), "/r/w/src/a.rs".into()), place("/r/w")),
         (Tab::Viewer(here(), "/elsewhere/a.rs".into()), None),
-        (
-            Tab::Drawn {
-                environment: here(),
-                session: "a".into(),
-                id: 1,
-                width: 2,
-                height: 2,
-            },
-            place("/r/w"),
-        ),
     ];
     for (tab, want) in cases {
         assert_eq!(
@@ -657,7 +707,9 @@ fn two_environments() -> Scenario {
             name: "Work machine".into(),
         })
         .event_from(here(), listing([session("a").cwd("/r")]))
+        .send(drives_in(here(), [driven("a").dir("/r")]))
         .event_from(there(), listing([session("b").cwd("/r")]))
+        .send(drives_in(there(), [driven("b").dir("/r")]))
 }
 
 fn at(rows: &[Item], item: &Item) -> usize {
@@ -668,7 +720,9 @@ fn at(rows: &[Item], item: &Item) -> usize {
 
 #[test]
 fn a_window_showing_one_environment_heads_it_too() {
-    let run = Scenario::new().event(listing([session("a").cwd("/r")]));
+    let run = Scenario::new()
+        .event(listing([session("a").cwd("/r")]))
+        .send(drives_in(here(), [driven("a").dir("/r")]));
     let got = rows(&run);
     let ws = Item::Workspace(here(), "/r".into());
     assert_eq!(got[..2], [Item::Environment(here()), ws.clone()]);
@@ -685,11 +739,11 @@ fn each_environment_s_work_sits_under_a_heading_of_its_own() {
     let own = Item::Environment(here());
     let other = Item::Environment(there());
     assert_eq!(got.first(), Some(&own));
-    assert!(at(&got, &Item::Session(here(), "a".into())) < at(&got, &other));
+    assert!(at(&got, &Item::Driven(here(), "/r".into(), "a".into())) < at(&got, &other));
     assert!(at(&got, &other) < at(&got, &Item::Workspace(there(), "/r".into())));
     assert!(
         at(&got, &Item::Workspace(there(), "/r".into()))
-            < at(&got, &Item::Session(there(), "b".into()))
+            < at(&got, &Item::Driven(there(), "/r".into(), "b".into()))
     );
     let view = &run.state().tree;
     assert_eq!(view.depth(&other), 0);
@@ -737,9 +791,9 @@ fn folding_one_environment_leaves_the_other_open() {
     let got = rows(&folded);
     assert!(got.contains(&Item::Environment(there())));
     assert!(!got.contains(&Item::Workspace(there(), "/r".into())));
-    assert!(got.contains(&Item::Session(here(), "a".into())));
+    assert!(got.contains(&Item::Driven(here(), "/r".into(), "a".into())));
     let unfolded = folded.send(Msg::TreeFoldToggle(Item::Environment(there())));
-    assert!(rows(&unfolded).contains(&Item::Session(there(), "b".into())));
+    assert!(rows(&unfolded).contains(&Item::Driven(there(), "/r".into(), "b".into())));
 }
 
 #[test]
@@ -754,7 +808,7 @@ fn the_fold_key_on_an_environment_s_top_row_folds_the_environment() {
         .send(Msg::TreeKey(Key::Fold));
     assert_eq!(selected(&run), Some(Item::Environment(there())));
     assert!(!run.state().tree.folds.is_open(&Item::Environment(there())));
-    assert!(rows(&run).contains(&Item::Session(here(), "a".into())));
+    assert!(rows(&run).contains(&Item::Driven(here(), "/r".into(), "a".into())));
 }
 
 fn both_waiting() -> Scenario {
@@ -763,10 +817,12 @@ fn both_waiting() -> Scenario {
             here(),
             listing([session("a").cwd("/r").waiting(Wait::Permission)]),
         )
+        .send(drives_in(here(), [driven("a").dir("/r")]))
         .event_from(
             there(),
             listing([session("b").cwd("/r").waiting(Wait::Permission)]),
         )
+        .send(drives_in(there(), [driven("b").dir("/r")]))
 }
 
 #[test]
@@ -822,7 +878,7 @@ fn the_next_waiting_session_can_be_another_environment_s() {
     assert_eq!(selected(&run), Some(Item::Waiting(there(), "b".into())));
     assert_eq!(
         run.state().content.active(),
-        Some(&Tab::Session(there(), "b".into()))
+        Some(&Tab::Driven(there(), "b".into()))
     );
     let back = next(run);
     assert_eq!(selected(&back), Some(Item::Waiting(here(), "a".into())));
@@ -979,7 +1035,11 @@ fn off_the_files_no_name_is_asked() {
     let (run, _) = with_src();
     let run = run
         .send(Msg::Focus(crate::content::Area::Sidebar))
-        .send(Msg::TreeSelect(Some(Item::Session(here(), "a".into()))))
+        .send(Msg::TreeSelect(Some(Item::Driven(
+            here(),
+            "/r".into(),
+            "a".into(),
+        ))))
         .send(perform(Action::FileNew));
     assert_eq!(run.state().overlays.naming, None);
 }
@@ -1107,7 +1167,11 @@ fn what_is_made_is_not_selected_once_the_selection_has_moved_on() {
             path: "/r/src/lib.rs".into(),
             dir: false,
         })
-        .send(Msg::TreeSelect(Some(Item::Session(here(), "a".into()))))
+        .send(Msg::TreeSelect(Some(Item::Driven(
+            here(),
+            "/r".into(),
+            "a".into(),
+        ))))
         .event(patch(3).change(TreeChange::Entries {
             dir: "/r/src".into(),
             entries: vec![Entry {
@@ -1115,7 +1179,10 @@ fn what_is_made_is_not_selected_once_the_selection_has_moved_on() {
                 dir: false,
             }],
         }));
-    assert_eq!(selected(&run), Some(Item::Session(here(), "a".into())));
+    assert_eq!(
+        selected(&run),
+        Some(Item::Driven(here(), "/r".into(), "a".into()))
+    );
 }
 
 /// `with_src` with the sidebar holding the keys and `row` selected.
@@ -1176,7 +1243,7 @@ fn copying_or_cutting_a_file_puts_its_path_on_the_clipboard() {
 fn off_the_files_nothing_is_copied_cut_or_trashed() {
     for action in [Action::FileCopy, Action::FileMove, Action::FileTrash] {
         let files = Item::Heading(here(), "/r".into(), Heading::Files);
-        for row in [Item::Session(here(), "a".into()), files] {
+        for row in [Item::Driven(here(), "/r".into(), "a".into()), files] {
             let run = on_row(row.clone()).send(perform(action.clone()));
             assert_eq!(run.last_effects(), [], "{action:?} on {row:?}");
             assert_eq!(run.state().overlays.confirm, None);
@@ -1633,7 +1700,7 @@ fn opening_with_the_system_opens_every_file_marked_and_keeps_the_marks() {
 #[test]
 fn off_the_files_nothing_is_opened_with_the_system() {
     let files = Item::Heading(here(), "/r".into(), Heading::Files);
-    for row in [Item::Session(here(), "a".into()), files] {
+    for row in [Item::Driven(here(), "/r".into(), "a".into()), files] {
         let run = on_row(row.clone()).send(perform(Action::FileSystem));
         assert_eq!(run.last_effects(), [], "{row:?}");
     }

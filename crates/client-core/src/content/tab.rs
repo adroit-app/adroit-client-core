@@ -11,8 +11,6 @@ use super::{Kept, KeptNode, KeptTab};
 /// identity there.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Tab {
-    /// A Claude Code session, by id.
-    Session(EnvironmentId, String),
     /// A session the server drives through its agent's protocol, drawn
     /// from its events, by id.
     Driven(EnvironmentId, String),
@@ -37,15 +35,6 @@ pub enum Tab {
         listing: adroit_model::github::Listing,
         number: u64,
     },
-    /// An image `session`'s console drew, `width` by `height` pixels, shown
-    /// in the image viewer from the copy the window keeps by `id`.
-    Drawn {
-        environment: EnvironmentId,
-        session: String,
-        id: u64,
-        width: u32,
-        height: u32,
-    },
 }
 
 /// Whether the prompt is shown under the console of a window showing `tab`, or
@@ -54,13 +43,7 @@ pub enum Tab {
 pub fn shows_prompt(tab: Option<&Tab>) -> bool {
     !matches!(
         tab,
-        Some(
-            Tab::Terminal(..)
-                | Tab::Viewer(..)
-                | Tab::Editor(..)
-                | Tab::Drawn { .. }
-                | Tab::GitHub { .. }
-        )
+        Some(Tab::Terminal(..) | Tab::Viewer(..) | Tab::Editor(..) | Tab::GitHub { .. })
     )
 }
 
@@ -92,13 +75,11 @@ impl Tab {
 
     pub fn environment(&self) -> &EnvironmentId {
         match self {
-            Tab::Driven(environment, _) => environment,
-            Tab::Session(environment, _)
+            Tab::Driven(environment, _)
             | Tab::Terminal(environment, _)
             | Tab::Viewer(environment, _)
             | Tab::Editor(environment, _)
             | Tab::Draft { environment, .. }
-            | Tab::Drawn { environment, .. }
             | Tab::GitHub { environment, .. } => environment,
         }
     }
@@ -107,19 +88,13 @@ impl Tab {
 /// How a tab is kept for the next run of the window: `<environment>@` and
 /// what it is in that environment, or what it is alone in a window without
 /// an environment, as every tab was kept before environments. A draft holds
-/// nothing to come back to, a viewer opens again from the tree in a moment, as does a pull
-/// request or an issue,
-/// and an image drawn is gone with the window that kept it, so none is kept.
+/// nothing to come back to, and a viewer opens again from the tree in a
+/// moment, as does a pull request or an issue, so neither is kept.
 pub fn kept_name(tab: &Tab) -> Option<String> {
     let name = match tab {
         Tab::Driven(_, id) => format!("driven:{id}"),
-        Tab::Session(_, id) => format!("session:{id}"),
         Tab::Terminal(_, id) => format!("terminal:{id:x}"),
-        Tab::Draft { .. }
-        | Tab::Viewer(..)
-        | Tab::Editor(..)
-        | Tab::Drawn { .. }
-        | Tab::GitHub { .. } => {
+        Tab::Draft { .. } | Tab::Viewer(..) | Tab::Editor(..) | Tab::GitHub { .. } => {
             return None;
         }
     };
@@ -143,9 +118,6 @@ pub fn from_kept(name: &str, window: &EnvironmentId) -> Option<Tab> {
         }
         _ => (window.clone(), name),
     };
-    if let Some(id) = name.strip_prefix("session:") {
-        return Some(Tab::Session(environment, id.to_string()));
-    }
     if let Some(id) = name.strip_prefix("driven:") {
         return Some(Tab::Driven(environment, id.to_string()));
     }
@@ -212,22 +184,14 @@ mod tests {
         assert!(!shows_prompt(Some(&Tab::Terminal(here(), 1))));
         assert!(!shows_prompt(Some(&Tab::Viewer(here(), "/a.png".into()))));
         assert!(!shows_prompt(Some(&Tab::Editor(here(), "/a.rs".into()))));
-        assert!(!shows_prompt(Some(&Tab::Drawn {
-            environment: here(),
-            session: "a".into(),
-            id: 1,
-            width: 2,
-            height: 2,
-        })));
-        assert!(shows_prompt(Some(&Tab::Session(here(), "a".into()))));
+        assert!(shows_prompt(Some(&Tab::Driven(here(), "a".into()))));
         assert!(shows_prompt(Some(&draft)));
         assert!(shows_prompt(None));
     }
 
     #[test]
-    fn a_session_s_or_a_shell_s_tab_is_kept_by_name_and_a_draft_s_or_a_drawn_image_s_is_not() {
+    fn a_session_s_or_a_shell_s_tab_is_kept_by_name_and_a_draft_s_is_not() {
         for tab in [
-            Tab::Session(here(), "ab12".into()),
             Tab::Driven(here(), "cd34".into()),
             Tab::Terminal(here(), 0xff),
         ] {
@@ -240,15 +204,8 @@ mod tests {
             id: Default::default(),
         };
         assert_eq!(kept_name(&draft), None);
-        let drawn = Tab::Drawn {
-            environment: here(),
-            session: "a".into(),
-            id: 1,
-            width: 2,
-            height: 2,
-        };
-        assert_eq!(kept_name(&drawn), None);
         assert_eq!(from_kept("shell:not hex", &here()), None);
+        assert_eq!(from_kept("session:ab12", &here()), None);
         assert_eq!(from_kept("something else", &here()), None);
     }
 
@@ -257,7 +214,7 @@ mod tests {
         let here = EnvironmentId::new("here");
         let away = EnvironmentId::new("away");
         for tab in [
-            Tab::Session(away.clone(), "ab12".into()),
+            Tab::Driven(away.clone(), "ab12".into()),
             Tab::Terminal(away.clone(), 0xff),
         ] {
             let name = kept_name(&tab).unwrap();
@@ -269,8 +226,8 @@ mod tests {
     fn a_tab_kept_before_environments_reads_back_in_the_window_s_environment() {
         let here = EnvironmentId::new("here");
         assert_eq!(
-            from_kept("session:ab12", &here),
-            Some(Tab::Session(here.clone(), "ab12".into()))
+            from_kept("driven:ab12", &here),
+            Some(Tab::Driven(here.clone(), "ab12".into()))
         );
         assert_eq!(
             from_kept("terminal:ff", &here),
@@ -282,8 +239,8 @@ mod tests {
     fn a_tab_of_a_window_without_an_environment_is_kept_as_before() {
         let unbound = EnvironmentId::unbound();
         assert_eq!(
-            kept_name(&Tab::Session(unbound.clone(), "ab12".into())).as_deref(),
-            Some("session:ab12")
+            kept_name(&Tab::Driven(unbound.clone(), "ab12".into())).as_deref(),
+            Some("driven:ab12")
         );
         assert_eq!(
             kept_name(&Tab::Terminal(unbound, 0xff)).as_deref(),
@@ -294,9 +251,9 @@ mod tests {
     #[test]
     fn the_content_kept_reads_back_as_it_was_written() {
         let mut windows = Content::default();
-        windows.open(Tab::Session(here(), "a".into()));
+        windows.open(Tab::Driven(here(), "a".into()));
         windows.split(Axis::Row, Tab::Terminal(here(), 7));
-        windows.open_tab(Tab::Session(here(), "b".into()));
+        windows.open_tab(Tab::Driven(here(), "b".into()));
         let kept = windows.kept(kept_name);
         assert_eq!(read_kept(&kept_text(&kept)), kept);
     }
@@ -305,12 +262,12 @@ mod tests {
     fn an_old_file_holding_one_kept_tab_reads_as_that_tab_alone_and_anything_else_as_nothing() {
         let one = Kept {
             tabs: vec![KeptTab {
-                root: KeptNode::Window("session:a".to_string()),
+                root: KeptNode::Window("driven:a".to_string()),
                 focus: 0,
             }],
             current: 0,
         };
-        assert_eq!(read_kept("session:a\n"), one);
+        assert_eq!(read_kept("driven:a\n"), one);
         assert_eq!(read_kept(""), Kept::default());
         assert_eq!(read_kept("{not json"), Kept::default());
     }

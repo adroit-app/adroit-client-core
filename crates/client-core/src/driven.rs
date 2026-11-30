@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use adroit_model::profile::ProfileId;
-use adroit_model::{AgentPermissions, EnvironmentId, Key, MessageId, SessionId};
+use adroit_model::{Agent, AgentPermissions, EnvironmentId, Key, MessageId, SessionId};
 use adroit_protocol::{
     Delivery, Reply, SessionReply, SessionRequest, SessionSummary, SessionsReply,
 };
@@ -104,6 +104,20 @@ impl Driven {
             _ if self.working() => State::Working,
             _ if !self.summary.running => State::Done,
             _ => State::Idle,
+        }
+    }
+
+    /// The agent it runs, none for one this window does not know.
+    pub fn agent(&self) -> Option<Agent> {
+        Agent::parse(&self.summary.agent)
+    }
+
+    /// The profile it runs under: the one its server names, or else its
+    /// agent's own.
+    pub fn profile(&self) -> Option<ProfileId> {
+        match &self.summary.profile {
+            Some(profile) => profile.parse().ok(),
+            None => self.agent().map(ProfileId::builtin),
         }
     }
 
@@ -407,12 +421,16 @@ pub(crate) struct Starting {
     pub profile: ProfileId,
     pub model: Option<String>,
     pub permissions: AgentPermissions,
-    /// Its first prompt.
-    pub text: String,
-    pub images: Vec<PathBuf>,
+    /// The agent's conversation it goes on with, none for a new one.
+    pub resume: Option<String>,
+    /// Its first prompt, with the image files sent with it; none to wait
+    /// for one.
+    pub prompt: Option<(String, Vec<PathBuf>)>,
 }
 
 /// A new session started as `starting` says, and the tab that shows it.
+/// Started on a conversation it goes on with, it is listed as going on in
+/// it at once.
 pub(crate) fn start(
     state: &mut ViewState,
     environment: &EnvironmentId,
@@ -426,8 +444,8 @@ pub(crate) fn start(
         profile,
         model,
         permissions,
-        text,
-        images,
+        resume,
+        prompt: first,
     } = starting;
     let id = SessionId::new().to_string();
     let dir = dir.to_string_lossy().into_owned();
@@ -438,7 +456,7 @@ pub(crate) fn start(
         dir: dir.clone(),
         name: Some(name.clone()),
         profile: Some(profile.clone()),
-        conversation: None,
+        conversation: resume.clone(),
         running: false,
         working: false,
         waiting: false,
@@ -460,7 +478,7 @@ pub(crate) fn start(
             agent: agent.to_string(),
             dir,
             model,
-            resume: None,
+            resume,
             name: Some(name),
             permission_mode: None,
             profile: Some(profile),
@@ -468,7 +486,9 @@ pub(crate) fn start(
             scratch,
         },
     }];
-    effects.extend(prompt(state, environment, &id, text, images));
+    if let Some((text, images)) = first {
+        effects.extend(prompt(state, environment, &id, text, images));
+    }
     (Tab::Driven(environment.clone(), id), effects)
 }
 
@@ -588,15 +608,32 @@ pub(crate) fn interrupt(state: &mut ViewState) -> Vec<Effect> {
     }
 }
 
-/// The session shown ended; its agent keeps the conversation.
-pub(crate) fn stop(state: &mut ViewState) -> Option<Vec<Effect>> {
-    let (environment, id) = shown(state)?;
-    Some(send(
-        state,
+/// The session `id` of `environment` ended; its agent keeps the
+/// conversation.
+pub(crate) fn stop(environment: EnvironmentId, id: String) -> Effect {
+    Effect::Drive {
         environment,
-        id,
-        SessionRequest::Stop { id: fresh() },
-    ))
+        session: id,
+        request: SessionRequest::Stop { id: fresh() },
+    }
+}
+
+/// The session `id` of `environment`, whose driver ended, let go of.
+pub(crate) fn forget(environment: EnvironmentId, id: String) -> Effect {
+    Effect::Drive {
+        environment,
+        session: id,
+        request: SessionRequest::Forget { id: fresh() },
+    }
+}
+
+/// The session `id` of `environment` called `name` from now on.
+pub(crate) fn rename(environment: EnvironmentId, id: String, name: String) -> Effect {
+    Effect::Drive {
+        environment,
+        session: id,
+        request: SessionRequest::Rename { id: fresh(), name },
+    }
 }
 
 /// Whether the console of the session shown takes `key` before the keymap
