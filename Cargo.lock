@@ -29,7 +29,7 @@ dependencies = [
 [[package]]
 name = "adroit-model"
 version = "0.0.0"
-source = "git+https://github.com/adroit-app/adroit-link?rev=dc08977a30ab06158b2d4dea33fb4e934c41856b#dc08977a30ab06158b2d4dea33fb4e934c41856b"
+source = "git+https://github.com/adroit-app/adroit-link?rev=83c87e62b2bf61cde8391683e77062210b2461ee#83c87e62b2bf61cde8391683e77062210b2461ee"
 dependencies = [
  "schemars",
  "serde",
@@ -42,7 +42,7 @@ dependencies = [
 [[package]]
 name = "adroit-protocol"
 version = "0.0.0"
-source = "git+https://github.com/adroit-app/adroit-link?rev=dc08977a30ab06158b2d4dea33fb4e934c41856b#dc08977a30ab06158b2d4dea33fb4e934c41856b"
+source = "git+https://github.com/adroit-app/adroit-link?rev=83c87e62b2bf61cde8391683e77062210b2461ee#83c87e62b2bf61cde8391683e77062210b2461ee"
 dependencies = [
  "adroit-model",
  "schemars",

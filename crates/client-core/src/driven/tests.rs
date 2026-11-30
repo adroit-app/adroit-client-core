@@ -769,3 +769,22 @@ fn a_start_asks_for_the_profile_and_permissions_chosen_for_its_draft() {
         run.last_effects()
     );
 }
+
+#[test]
+fn a_session_its_server_lets_go_of_is_gone_with_the_windows_that_show_it() {
+    let run = window().send(Msg::Sessions {
+        environment: here(),
+        reply: SessionsReply::Removed { id: "d".into() },
+    });
+    assert!(run.state().driven.get(&here(), "d").is_none());
+    assert!(
+        !run.state()
+            .content
+            .windows
+            .shown()
+            .into_iter()
+            .any(|t| *t == tab("d")),
+        "{:?}",
+        run.state().content.windows.shown()
+    );
+}

@@ -227,12 +227,25 @@ fn shown(state: &ViewState) -> Option<(EnvironmentId, String)> {
 
 /// What `environment`'s server said on its list of sessions. A listing
 /// comes first on each connection, so every session's events are asked for
-/// again; a session no longer listed is let go unless a window shows it.
+/// again; a session no longer listed is let go unless a window shows it,
+/// and one the server let go of is gone with the windows that show it.
 pub(crate) fn listed(
     state: &mut ViewState,
     environment: EnvironmentId,
     reply: SessionsReply,
 ) -> Vec<Effect> {
+    if let SessionsReply::Removed { id } = &reply {
+        if let Some(sessions) = state.driven.each.get_mut(&environment) {
+            sessions.remove(id);
+        }
+        state.driven.listed += 1;
+        crate::content::close_showing(
+            &mut state.content,
+            |tab| matches!(tab, Tab::Driven(e, i) if *e == environment && i == id),
+            None,
+        );
+        return Vec::new();
+    }
     let kept: Vec<String> = state
         .content
         .windows
@@ -269,6 +282,7 @@ pub(crate) fn listed(
                 sessions.insert(session.id.clone(), Driven::new(session));
             }
         },
+        SessionsReply::Removed { .. } => unreachable!("let go of above"),
     }
     view.listed += 1;
     Vec::new()
