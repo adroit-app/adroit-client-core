@@ -440,7 +440,7 @@ fn browsed(state: &ViewState) -> EnvironmentId {
 }
 
 /// Where a scratch session of `environment` runs, as its host says.
-fn scratch_of(state: &ViewState, environment: &EnvironmentId) -> PathBuf {
+pub(crate) fn scratch_of(state: &ViewState, environment: &EnvironmentId) -> PathBuf {
     if *environment == state.hosts.environment {
         return state.content.scratch().to_path_buf();
     }

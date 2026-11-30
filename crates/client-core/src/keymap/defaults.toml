@@ -122,7 +122,6 @@
 "Ctrl+Enter" = "cursor.go"
 "h" = "cursor.fold"
 "n" = "session.new"
-"S" = "session.drive"
 "$" = "shell.open"
 "e" = "neovim.open"
 "O" = "session.resume"

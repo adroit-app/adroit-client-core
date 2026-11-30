@@ -9,11 +9,10 @@ use adroit_model::Agent;
 use adroit_protocol::{Request, Typing};
 
 use crate::chrome::status_line;
-use crate::content::{Area, DraftOptions, Tab, shows_prompt};
+use crate::content::{Area, Tab, shows_prompt};
 use crate::effect::Effect;
 use crate::msg::Msg;
 use crate::state::ViewState;
-use crate::tree;
 use crate::update::step;
 use adroit_model::naming::{fresh_name, label_from, named};
 
@@ -81,12 +80,7 @@ pub(crate) fn taken(state: &mut ViewState, taken: Taken) -> Vec<Effect> {
     };
     // A session the server drives takes the prompt as it was written: the
     // host composes keys for a terminal, which it has none of.
-    let driven = match &taken.tab {
-        Some(Tab::Driven(..)) => true,
-        Some(draft @ Tab::Draft { .. }) => state.content.drafts.driven.contains(draft),
-        _ => false,
-    };
-    if driven {
+    if matches!(taken.tab, Some(Tab::Driven(..) | Tab::Draft { .. })) {
         return go(state, taken);
     }
     if waits {
@@ -189,11 +183,6 @@ fn go(state: &mut ViewState, taken: Taken) -> Vec<Effect> {
             state.prompt.sending = Some(Sending::Handed(taken.clone()));
             vec![Effect::SendPrompt(Box::new(taken))]
         }
-        Some(Tab::Driven(..)) if has_images => refuse(
-            state,
-            "Images cannot be sent to a session Adroit draws yet",
-            taken,
-        ),
         Some(Tab::Driven(environment, id)) => {
             if crate::driven::held(state, &environment, &id) {
                 return refuse(
@@ -203,7 +192,7 @@ fn go(state: &mut ViewState, taken: Taken) -> Vec<Effect> {
                 );
             }
             state.prompt.sending = Some(Sending::Handed(taken.clone()));
-            crate::driven::prompt(state, &environment, &id, taken.text)
+            crate::driven::prompt(state, &environment, &id, taken.text, taken.images)
         }
         Some(Tab::Draft { .. })
             if named(&taken.text).0.is_some()
@@ -216,80 +205,7 @@ fn go(state: &mut ViewState, taken: Taken) -> Vec<Effect> {
                 taken,
             )
         }
-        // Given as the first prompt, a shell line is not known to run as a
-        // command; it could reach the model as a message.
-        Some(Tab::Draft { .. }) if taken.shell => refuse(
-            state,
-            "A shell line runs in a session: start it with a message first",
-            taken,
-        ),
-        Some(draft @ Tab::Draft { .. }) if state.content.drafts.driven.contains(&draft) => {
-            if has_images {
-                return refuse(
-                    state,
-                    "Images cannot be sent to a session Adroit draws yet",
-                    taken,
-                );
-            }
-            let (given, text) = named(&taken.text);
-            let options = state
-                .content
-                .drafts
-                .options
-                .get(&draft)
-                .cloned()
-                .unwrap_or_default();
-            let agent = crate::content::agent_of(state, Some(&draft));
-            let Tab::Draft {
-                environment,
-                worktree,
-                ..
-            } = &draft
-            else {
-                unreachable!("matched as a draft")
-            };
-            let (environment, worktree) = (environment.clone(), worktree.clone());
-            state.prompt.sending = Some(Sending::Handed(taken));
-            let (tab, effects) = crate::driven::start(
-                state,
-                &environment,
-                agent.key(),
-                &worktree,
-                Some(given.unwrap_or_else(|| label_from(&text))),
-                options.model,
-                text,
-            );
-            state.content.drafts.driven.remove(&draft);
-            let mut effects = effects;
-            effects.extend(crate::content::replace(&mut state.content, &draft, tab));
-            effects
-        }
-        Some(draft @ Tab::Draft { .. }) => {
-            let (given, text) = named(&taken.text);
-            let name_given = given.is_some();
-            let label = given.unwrap_or_else(|| label_from(&text));
-            let listed = tree::listed(state.hosts.work(draft.environment()));
-            let names: Vec<&str> = listed.sessions().map(|(_, s)| s.name.as_str()).collect();
-            let name = fresh_name(&label, &names);
-            let options = state
-                .content
-                .drafts
-                .options
-                .get(&draft)
-                .cloned()
-                .unwrap_or_default();
-            let profile = crate::content::profile_of(state, Some(&draft));
-            state.prompt.sending = Some(Sending::Handed(taken.clone()));
-            vec![Effect::StartDraft(Box::new(Start {
-                draft,
-                profile,
-                name,
-                name_given,
-                text,
-                options,
-                taken,
-            }))]
-        }
+        Some(draft @ Tab::Draft { .. }) => start(state, draft, taken),
         Some(
             Tab::Terminal(_, _)
             | Tab::Viewer(_, _)
@@ -304,20 +220,53 @@ fn go(state: &mut ViewState, taken: Taken) -> Vec<Effect> {
     }
 }
 
-/// A new session to start from a draft with its first prompt.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Start {
-    pub draft: Tab,
-    /// The profile it starts from.
-    pub profile: adroit_model::profile::ProfileId,
-    /// Its name: the one given above the prompt, or one made from it.
-    pub name: String,
-    /// Whether the name was given above the prompt.
-    pub name_given: bool,
-    /// The prompt, without the name given above it.
-    pub text: String,
-    pub options: DraftOptions,
-    pub taken: Taken,
+/// A session started from `draft` with `taken` its first prompt, under the
+/// draft's profile and options, called by the name given above the prompt
+/// or one made from it that no other session of its environment has.
+fn start(state: &mut ViewState, draft: Tab, taken: Taken) -> Vec<Effect> {
+    let Tab::Draft {
+        environment,
+        worktree,
+        ..
+    } = &draft
+    else {
+        unreachable!("started from a draft")
+    };
+    let (environment, worktree) = (environment.clone(), worktree.clone());
+    let (given, text) = named(&taken.text);
+    let name = {
+        let label = given.unwrap_or_else(|| label_from(&text));
+        let names: Vec<&str> = state
+            .driven
+            .of(&environment)
+            .filter_map(|d| d.summary.name.as_deref())
+            .collect();
+        fresh_name(&label, &names)
+    };
+    let options = state
+        .content
+        .drafts
+        .options
+        .get(&draft)
+        .cloned()
+        .unwrap_or_default();
+    let starting = crate::driven::Starting {
+        agent: crate::content::agent_of(state, Some(&draft))
+            .key()
+            .to_string(),
+        scratch: worktree == crate::picker::scratch_of(state, &environment),
+        dir: worktree,
+        name,
+        profile: crate::content::profile_of(state, Some(&draft)),
+        model: options.model,
+        permissions: options.permissions,
+        text,
+        images: taken.images.clone(),
+    };
+    state.prompt.sending = Some(Sending::Handed(taken));
+    let (tab, mut effects) = crate::driven::start(state, &environment, starting);
+    effects.extend(crate::content::replace(&mut state.content, &draft, tab));
+    effects
 }
 
 /// The prompt handed to the window went, or did not: one that did not is

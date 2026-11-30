@@ -478,7 +478,6 @@ pub(crate) fn perform(
         | Action::WorkspaceNext
         | Action::WorkspacePrev
         | Action::SessionNew
-        | Action::SessionDrive
         | Action::ShellOpen
         | Action::NeovimOpen => step(state, Msg::Window(action)),
         Action::TerminalStop => match thing {

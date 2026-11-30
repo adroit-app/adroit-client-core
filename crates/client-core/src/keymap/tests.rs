@@ -1027,3 +1027,8 @@ fn an_action_s_keys_are_named_as_the_system_presses_them() {
         assert_eq!(keys(Action::TreeToggle), "Ctrl+B");
     }
 }
+
+#[test]
+fn a_binding_kept_for_starting_a_drawn_session_starts_a_session() {
+    assert_eq!("session.drive".parse::<Action>(), Ok(Action::SessionNew));
+}

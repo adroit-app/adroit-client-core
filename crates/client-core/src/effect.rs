@@ -13,7 +13,7 @@ use crate::actions::Action;
 use crate::chrome::panels::layout::Layout;
 use crate::content::{Opening, Tab, TerminalAsk, WindowId};
 use crate::details::Scroll;
-use crate::prompt::send::{Start, Taken};
+use crate::prompt::send::Taken;
 use crate::viewers::ViewerAction;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -110,6 +110,16 @@ pub enum Effect {
         environment: EnvironmentId,
         session: String,
         request: adroit_protocol::SessionRequest,
+    },
+    /// Send `request`, a prompt, as [`Effect::Drive`] does, once the image
+    /// files `images` are read into it in this order; telling the window
+    /// [`crate::msg::Msg::PromptWent`] that it did not go when one cannot be
+    /// read.
+    DrivePrompt {
+        environment: EnvironmentId,
+        session: String,
+        request: adroit_protocol::SessionRequest,
+        images: Vec<PathBuf>,
     },
     /// Ask for the events of the session `session` of `environment` from
     /// `from` on, and each as it happens.
@@ -256,9 +266,6 @@ pub enum Effect {
     /// Send this to the session it was written for, telling the window with
     /// [`crate::msg::Msg::PromptWent`] whether it went.
     SendPrompt(Box<Taken>),
-    /// Start a session from a draft with its first prompt, telling the
-    /// window with [`crate::msg::Msg::PromptWent`] whether it started.
-    StartDraft(Box<Start>),
     /// Offer these after `@` in the prompt.
     PromptOffer(Vec<crate::complete::Offer>),
     /// Walk a path after `@` in the prompt from this worktree, or from

@@ -9,7 +9,8 @@ mod tests;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use adroit_model::{EnvironmentId, Key, MessageId, SessionId};
+use adroit_model::profile::ProfileId;
+use adroit_model::{AgentPermissions, EnvironmentId, Key, MessageId, SessionId};
 use adroit_protocol::{
     Delivery, Reply, SessionReply, SessionRequest, SessionSummary, SessionsReply,
 };
@@ -355,13 +356,14 @@ pub fn held(state: &ViewState, environment: &EnvironmentId, id: &str) -> bool {
         .is_some_and(|d| d.tui.is_some())
 }
 
-/// The prompt `text` sent to the session `id`, its answer awaited by the
-/// prompt.
+/// The prompt `text` sent to the session `id` with the image files
+/// `images`, its answer awaited by the prompt.
 pub(crate) fn prompt(
     state: &mut ViewState,
     environment: &EnvironmentId,
     id: &str,
     text: String,
+    images: Vec<PathBuf>,
 ) -> Vec<Effect> {
     let request = fresh();
     if let Some(driven) = state.driven.get_mut(environment, id) {
@@ -372,36 +374,70 @@ pub(crate) fn prompt(
         .get(environment, id)
         .is_some_and(Driven::working)
         .then_some(Delivery::Steer);
-    vec![Effect::Drive {
-        environment: environment.clone(),
-        session: id.to_string(),
-        request: SessionRequest::Prompt {
-            id: request,
-            text,
-            delivery,
-            images: Vec::new(),
-        },
+    let (environment, session) = (environment.clone(), id.to_string());
+    let request = SessionRequest::Prompt {
+        id: request,
+        text,
+        delivery,
+        images: Vec::new(),
+    };
+    if images.is_empty() {
+        return vec![Effect::Drive {
+            environment,
+            session,
+            request,
+        }];
+    }
+    vec![Effect::DrivePrompt {
+        environment,
+        session,
+        request,
+        images,
     }]
 }
 
-/// A new session started for `agent` in `dir`, with `text` its first
-/// prompt, and the tab that shows it.
+/// What a new session is started with.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Starting {
+    pub agent: String,
+    pub dir: PathBuf,
+    /// It runs in a folder of its own under the server's scratch folder.
+    pub scratch: bool,
+    pub name: String,
+    pub profile: ProfileId,
+    pub model: Option<String>,
+    pub permissions: AgentPermissions,
+    /// Its first prompt.
+    pub text: String,
+    pub images: Vec<PathBuf>,
+}
+
+/// A new session started as `starting` says, and the tab that shows it.
 pub(crate) fn start(
     state: &mut ViewState,
     environment: &EnvironmentId,
-    agent: &str,
-    dir: &Path,
-    name: Option<String>,
-    model: Option<String>,
-    text: String,
+    starting: Starting,
 ) -> (Tab, Vec<Effect>) {
+    let Starting {
+        agent,
+        dir,
+        scratch,
+        name,
+        profile,
+        model,
+        permissions,
+        text,
+        images,
+    } = starting;
     let id = SessionId::new().to_string();
     let dir = dir.to_string_lossy().into_owned();
+    let profile = profile.as_str().to_string();
     let summary = SessionSummary {
         id: id.clone(),
-        agent: agent.to_string(),
+        agent: agent.clone(),
         dir: dir.clone(),
-        name: name.clone(),
+        name: Some(name.clone()),
+        profile: Some(profile.clone()),
         conversation: None,
         running: false,
         working: false,
@@ -425,14 +461,14 @@ pub(crate) fn start(
             dir,
             model,
             resume: None,
-            name,
+            name: Some(name),
             permission_mode: None,
-            profile: None,
-            permissions: None,
-            scratch: false,
+            profile: Some(profile),
+            permissions: Some(permissions),
+            scratch,
         },
     }];
-    effects.extend(prompt(state, environment, &id, text));
+    effects.extend(prompt(state, environment, &id, text, images));
     (Tab::Driven(environment.clone(), id), effects)
 }
 

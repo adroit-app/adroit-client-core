@@ -519,27 +519,43 @@ fn a_prompt_mid_turn_steers_it() {
     ));
 }
 
-#[test]
-fn a_drawn_session_s_draft_starts_it_with_its_first_prompt_in_its_worktree() {
-    let run = Scenario::new()
+/// A draft opened on the worktree `a`, with the keys in the prompt.
+fn drafted() -> Scenario {
+    Scenario::new()
         .event(listing([session("a")]))
         .send(Msg::TreeSelect(Some(Item::Worktree(
             here(),
             format!("{REPO}/a").into(),
         ))))
         .send(Msg::Focus(Area::Sidebar))
-        .send(perform(Action::SessionDrive));
+        .send(perform(Action::SessionNew))
+}
+
+#[test]
+fn a_draft_starts_a_driven_session_with_its_first_prompt_in_its_worktree() {
+    let run = drafted();
     let draft = run.state().content.active().cloned().unwrap();
     assert!(matches!(draft, Tab::Draft { .. }), "{draft:?}");
+    let profile = crate::content::profile_of(run.state(), Some(&draft));
     let run = run.send_all(written("name: Fix it\nmake the tests pass", draft));
     let requests = drives(run.last_effects());
     assert!(
         matches!(
             requests.as_slice(),
             [
-                SessionRequest::Start { dir, name: Some(name), .. },
+                SessionRequest::Start {
+                    dir,
+                    name: Some(name),
+                    profile: Some(started),
+                    permissions: Some(adroit_model::AgentPermissions::Default),
+                    scratch: false,
+                    ..
+                },
                 SessionRequest::Prompt { text, .. },
-            ] if dir == &format!("{REPO}/a") && name == "fix-it" && text == "make the tests pass"
+            ] if dir == &format!("{REPO}/a")
+                && name == "fix-it"
+                && started == profile.as_str()
+                && text == "make the tests pass"
         ),
         "{requests:?}"
     );
@@ -547,6 +563,74 @@ fn a_drawn_session_s_draft_starts_it_with_its_first_prompt_in_its_worktree() {
         run.state().content.active(),
         Some(Tab::Driven(..))
     ));
+}
+
+#[test]
+fn a_scratch_draft_starts_its_session_in_a_folder_of_its_own() {
+    let run = Scenario::new()
+        .event(listing([session("a")]))
+        .send(perform(Action::SessionScratch));
+    let draft = run.state().content.active().cloned().unwrap();
+    let run = run.send_all(written("look around", draft));
+    assert!(
+        matches!(
+            drives(run.last_effects()).as_slice(),
+            [
+                SessionRequest::Start { scratch: true, .. },
+                SessionRequest::Prompt { .. }
+            ]
+        ),
+        "{:?}",
+        run.last_effects()
+    );
+}
+
+#[test]
+fn a_draft_named_as_a_session_there_is_called_by_a_name_of_its_own() {
+    let run = drafted().send(listed(vec![SessionSummary {
+        name: Some("fix-it".into()),
+        ..summary("d", &format!("{REPO}/a"))
+    }]));
+    let draft = run.state().content.active().cloned().unwrap();
+    let run = run.send_all(written("name: Fix it\nagain", draft));
+    assert!(
+        matches!(
+            drives(run.last_effects()).as_slice(),
+            [SessionRequest::Start { name: Some(name), .. }, ..] if name == "fix-it-2"
+        ),
+        "{:?}",
+        run.last_effects()
+    );
+}
+
+#[test]
+fn images_attached_go_with_the_prompt_once_the_window_reads_them() {
+    let run = window().send_all(vec![
+        Msg::PromptSend,
+        Msg::PromptTaken(Box::new(crate::prompt::send::Taken {
+            tab: Some(tab("d")),
+            text: "see this".into(),
+            images: vec!["/kept/1.png".into(), "/kept/2.png".into()],
+            ..Default::default()
+        })),
+    ]);
+    assert!(
+        matches!(
+            run.last_effects(),
+            [Effect::DrivePrompt { request: SessionRequest::Prompt { text, .. }, images, .. }]
+                if text == "see this" && images.len() == 2
+        ),
+        "{:?}",
+        run.last_effects()
+    );
+    let run = run.send(Msg::PromptWent(false));
+    assert!(
+        run.last_effects()
+            .iter()
+            .any(|e| matches!(e, Effect::PromptRestore { images, .. } if images.len() == 2)),
+        "{:?}",
+        run.last_effects()
+    );
 }
 
 #[test]

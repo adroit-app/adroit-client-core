@@ -88,7 +88,6 @@ changes them ([keys](../keys.md)).
 | `session.bring_back` | Bring Back Sessions… | list what the terminal host took with it when it went, to bring a session or a shell back ([details](../sessions.md#when-the-terminal-host-goes)) |  |
 | `relay.review` | Review Words to Pass On… | read the words a session proposes to pass on to others as yours, to approve or decline them ([details](../opening-sessions.md#your-words-passed-on)) |  |
 | `relay.decline` |  | pass on nothing of the words read | `confirm`: `d` |
-| `session.drive` | New Drawn Session | start a session Adroit drives through its agent's protocol and draws from its events, with the prompt ready to write its first message, where `session.new` would start one | `tree`: `S` |
 | `session.tui` | Open in Agent's TUI | open the session shown, one Adroit draws from its events, in its agent's own TUI in a terminal, while it is idle; it takes nothing from the window until that terminal ends, then goes on under Adroit again | `conversation`: `T` |
 | `session.interrupt` | Interrupt Turn | interrupt the turn of the session shown, one Adroit draws from its events | `conversation`: `Ctrl+c` |
 | `session.stop` | End… | end a session Adroit runs after asking; Claude Code keeps its conversation, for `/resume` in a session started later; on a terminal's row, end that terminal | `global`: `Mod+Backspace`<br>`tree`: `X`<br>`console`: `X`<br>`conversation`: `X` |
@@ -294,7 +293,6 @@ changes them ([keys](../keys.md)).
 "Ctrl+Enter" = "cursor.go"
 "h" = "cursor.fold"
 "n" = "session.new"
-"S" = "session.drive"
 "$" = "shell.open"
 "e" = "neovim.open"
 "O" = "session.resume"
