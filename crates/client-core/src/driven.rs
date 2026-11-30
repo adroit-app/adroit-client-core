@@ -379,6 +379,7 @@ pub(crate) fn prompt(
             id: request,
             text,
             delivery,
+            images: Vec::new(),
         },
     }]
 }
@@ -426,6 +427,9 @@ pub(crate) fn start(
             resume: None,
             name,
             permission_mode: None,
+            profile: None,
+            permissions: None,
+            scratch: false,
         },
     }];
     effects.extend(prompt(state, environment, &id, text));
@@ -528,6 +532,9 @@ fn again(state: &mut ViewState, environment: EnvironmentId, id: &str) -> Vec<Eff
             resume: None,
             name: None,
             permission_mode: None,
+            profile: None,
+            permissions: None,
+            scratch: false,
         },
     }]
 }

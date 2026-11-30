@@ -465,7 +465,9 @@ fn written(text: &str, tab: Tab) -> Vec<Msg> {
 #[test]
 fn a_prompt_written_for_a_session_goes_to_it_and_is_sent_once_it_is_answered() {
     let run = window().send_all(written("do it", tab("d")));
-    let Some(SessionRequest::Prompt { id, text, delivery }) = drives(run.last_effects()).pop()
+    let Some(SessionRequest::Prompt {
+        id, text, delivery, ..
+    }) = drives(run.last_effects()).pop()
     else {
         panic!("no prompt sent: {:?}", run.last_effects());
     };
