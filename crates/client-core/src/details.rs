@@ -4,10 +4,12 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use adroit_model::Requester;
 use adroit_model::links::{Kind as LinkKind, Link, Peer, Touch};
 use adroit_model::subagents::{Agent, Standing};
 use adroit_model::usage::{Limit, Severity, Window};
-use adroit_model::{Requester, State};
+
+use crate::attention::State;
 
 use adroit_model::repository::{Change, Commit, DiffLine, Rev, Spot};
 use adroit_protocol::RepositoryRead;
@@ -17,6 +19,7 @@ use crate::driven::Driven;
 pub use adroit_model::Note;
 
 mod environment;
+mod gathered;
 mod items;
 mod layout;
 pub(crate) mod panel;
@@ -25,6 +28,7 @@ mod system;
 mod timeline;
 
 pub use environment::*;
+pub use gathered::*;
 pub use items::*;
 pub use layout::*;
 pub use panel::*;
@@ -72,7 +76,7 @@ pub fn state_tone(state: &State) -> &'static str {
 /// `now_ms` since the Unix epoch.
 pub fn overview_facts(
     s: &Known,
-    stats: &adroit_model::ConversationStats,
+    stats: &Stats,
     last_input_ms: Option<u64>,
     now_ms: u64,
 ) -> Vec<Fact> {
@@ -126,7 +130,7 @@ fn started_from_facts(shown: &Driven, settings: &crate::settings::Settings) -> V
 /// What the overview's About says of the session `shown`: the totals of its
 pub fn about_facts(
     shown: &Driven,
-    stats: &adroit_model::ConversationStats,
+    stats: &Stats,
     settings: &crate::settings::Settings,
     workspace: Option<&Path>,
     worktree: Option<&Path>,
@@ -155,7 +159,7 @@ pub fn about_facts(
 
 /// The conversation's totals, leaving out what the provider has not
 /// reported.
-fn conversation_totals(stats: &adroit_model::ConversationStats) -> Vec<(&'static str, String)> {
+fn conversation_totals(stats: &Stats) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
     if let Some(t) = stats.tokens {
         let mut used = vec![
@@ -166,6 +170,9 @@ fn conversation_totals(stats: &adroit_model::ConversationStats) -> Vec<(&'static
             used.push(format!("{} cached", tokens(t.cached)));
         }
         out.push(("Tokens used", used.join(" · ")));
+    }
+    if let Some(cost) = stats.cost_usd {
+        out.push(("Cost", format!("${cost:.2}")));
     }
     let mut activity = Vec::new();
     if stats.user_turns > 0 {
@@ -238,7 +245,7 @@ impl Gauge {
 }
 
 /// Context utilization alongside the agent's account usage limits.
-pub fn context_gauge(stats: &adroit_model::ConversationStats) -> Option<Gauge> {
+pub fn context_gauge(stats: &Stats) -> Option<Gauge> {
     let (used, total) = stats.context.filter(|(_, total)| *total > 0)?;
     let percent = ((used as f64 / total as f64 * 100.0).round() as u32).min(100);
     Some(Gauge {
@@ -350,6 +357,8 @@ pub fn shown_link(link: &Link, worktree: &Path, home: &Path) -> (String, String)
 pub enum Source {
     /// The session came across the file at `path`.
     File { path: String, touch: Touch },
+    /// A message of the conversation carries it, by the message's id.
+    Message { message: String },
 }
 
 /// An image of Resources.
@@ -376,6 +385,19 @@ impl Shot {
             thumb,
         }
     }
+
+    /// The `n`th image the message `message` carries, from 0.
+    pub fn message(message: &str, n: usize, thumb: Option<Arc<str>>) -> Shot {
+        // No path starts with a NUL, so no file takes its place.
+        Shot {
+            key: format!("\0image {message} {n}"),
+            source: Source::Message {
+                message: message.to_string(),
+            },
+            at_ms: None,
+            thumb,
+        }
+    }
 }
 
 /// `shots` newest first; those of an unknown time keep their order last.
@@ -389,6 +411,7 @@ pub fn newest_first(mut shots: Vec<Shot>) -> Vec<Shot> {
 pub fn shown_shot(shot: &Shot, worktree: &Path, home: &Path) -> (String, String) {
     match &shot.source {
         Source::File { path, touch } => shown_link(&file_link(path, *touch), worktree, home),
+        Source::Message { .. } => ("Image".to_string(), "in a message".to_string()),
     }
 }
 
@@ -520,8 +543,6 @@ pub enum Group {
     /// The changes leading to the worktree.
     Log,
     Prompts,
-    /// The live processes the session started.
-    Processes,
 }
 
 impl Group {
@@ -552,7 +573,6 @@ impl Group {
             Group::Changed => "Changes",
             Group::Log => "Log",
             Group::Prompts => "Prompts",
-            Group::Processes => "Processes",
         }
     }
 }
@@ -571,7 +591,6 @@ pub enum Entry {
     /// longer lets it.
     Requester(Requester),
     Agent(Agent),
-    Process(adroit_model::Process),
     Fact(Fact),
     Link(Link),
     /// A pull request or issue the conversation brought up.
@@ -619,13 +638,11 @@ impl Entry {
                 Group::Changed => "\0changed",
                 Group::Log => "\0log",
                 Group::Prompts => "\0prompts",
-                Group::Processes => "\0processes",
             },
             Entry::Session(r) => r.name.as_str(),
             Entry::Message(n) => n.id.as_str(),
             Entry::Requester(r) => r.code.as_str(),
             Entry::Agent(a) => a.call.as_str(),
-            Entry::Process(p) => &p.key,
             Entry::Fact(f) => f.label,
             Entry::Link(l) => l.target.as_str(),
             Entry::Item(p) => p.key.as_str(),
@@ -654,7 +671,6 @@ impl Entry {
                 Group::Changed => "\0more changed",
                 Group::Log => "\0more log",
                 Group::Prompts => "\0more prompts",
-                Group::Processes => "\0more processes",
             },
         }
     }
@@ -667,7 +683,6 @@ impl Entry {
             Entry::Message(_) => Group::Messages,
             Entry::Requester(_) => Group::Requests,
             Entry::Agent(_) => Group::Agents,
-            Entry::Process(_) => Group::Running,
             Entry::Fact(_) => Group::About,
             Entry::Link(l) => Group::of(&l.kind),
             Entry::Item(i) => match i.listing {
@@ -690,7 +705,6 @@ impl Entry {
 pub struct RunningSummary {
     pub sessions: usize,
     pub agents: usize,
-    pub processes: usize,
 }
 
 impl RunningSummary {
@@ -698,7 +712,6 @@ impl RunningSummary {
     pub fn said(&self) -> String {
         [
             (self.agents, "subagent", "subagents"),
-            (self.processes, "process", "processes"),
             (self.sessions, "session", "sessions"),
         ]
         .into_iter()
@@ -875,13 +888,12 @@ pub fn resources(
 }
 
 /// What works for the session shown right now, under one heading: the
-/// `related` sessions that still run, the `agents` still at work and its
-/// `processes`, showing their `first` and a row for the rest unless the
+/// `related` sessions that still run, the `agents` still at work, showing
+/// their `first` and a row for the rest unless the
 /// group is among those `opened`; a `folded` group shows its heading alone.
 pub fn running(
     related: &[Related],
     agents: &[Agent],
-    processes: &[adroit_model::Process],
     folded: &HashSet<Group>,
     opened: &HashSet<Group>,
     first: usize,
@@ -898,7 +910,6 @@ pub fn running(
                 .cloned()
                 .map(Entry::Agent),
         )
-        .chain(processes.iter().cloned().map(Entry::Process))
         .collect();
     grouped(Group::Running, rows, folded, opened, first)
 }
@@ -988,10 +999,6 @@ pub fn said(group: Group, rows: &[Entry]) -> String {
                     .filter(|e| matches!(e, Entry::Session(_)))
                     .count(),
                 agents: rows.iter().filter(|e| matches!(e, Entry::Agent(_))).count(),
-                processes: rows
-                    .iter()
-                    .filter(|e| matches!(e, Entry::Process(_)))
-                    .count(),
             };
             summary.said()
         }
@@ -1042,13 +1049,6 @@ pub fn said(group: Group, rows: &[Entry]) -> String {
                 .count();
             format!("Requests · {taken} of {n} as work")
         }
-        Group::Processes => line(
-            plural(n as u64, "process", "processes"),
-            names(&|e| match e {
-                Entry::Process(p) => Some(p.name.clone()),
-                _ => None,
-            }),
-        ),
         Group::Artifacts | Group::Links | Group::Files => {
             let (one, many) = match group {
                 Group::Artifacts => ("artifact", "artifacts"),
@@ -1181,7 +1181,6 @@ enum Opened {
     Agent(String, String),
     /// A message of Agents, by its id, and its first line.
     Message(String, String),
-    Process(String, String),
     /// A task of the timeline, by the session it is of when not the one
     /// shown, its id, and its title.
     Task(Option<String>, String, String),
@@ -1233,13 +1232,6 @@ impl Drill {
         }
     }
 
-    pub fn process(&self) -> Option<&str> {
-        match self.opened.last() {
-            Some(Opened::Process(key, _)) => Some(key),
-            _ => None,
-        }
-    }
-
     /// The prompt opened, by its turn.
     pub fn prompt(&self) -> Option<u64> {
         match self.opened.last() {
@@ -1268,13 +1260,7 @@ impl Drill {
     pub fn shows_row(&self) -> bool {
         matches!(
             self.opened.last(),
-            Some(
-                Opened::Agent(..)
-                    | Opened::Message(..)
-                    | Opened::Process(..)
-                    | Opened::Task(..)
-                    | Opened::Prompt(..)
-            )
+            Some(Opened::Agent(..) | Opened::Message(..) | Opened::Task(..) | Opened::Prompt(..))
         )
     }
 
@@ -1302,7 +1288,6 @@ impl Drill {
                 Opened::File(f) => f.shown(),
                 Opened::Agent(_, description) => description.clone(),
                 Opened::Message(_, summary) => summary.clone(),
-                Opened::Process(_, name) => name.clone(),
                 Opened::Task(_, _, title) => title.clone(),
                 Opened::Prompt(_, summary) => summary.clone(),
             })
@@ -1370,7 +1355,6 @@ impl Drill {
             Listing::Entries(entries) => match &entries[at] {
                 Entry::Agent(a) => Opened::Agent(a.call.clone(), shown_agent(a, 0).0),
                 Entry::Message(n) => Opened::Message(n.id.clone(), n.summary().to_owned()),
-                Entry::Process(p) => Opened::Process(p.key.clone(), p.name.clone()),
                 Entry::Task(t) => Opened::Task(t.session.clone(), t.id.clone(), t.title.clone()),
                 Entry::Changed(c) => Opened::File(c.clone()),
                 Entry::Commit(c) => Opened::Commit(c.clone()),
@@ -1404,7 +1388,6 @@ impl Drill {
             Opened::File(f) => f.path,
             Opened::Agent(call, _) => call,
             Opened::Message(id, _) => id,
-            Opened::Process(key, _) => key,
             Opened::Task(session, id, _) => task_key(session.as_deref(), &id),
             Opened::Prompt(key, _) => key,
         };
@@ -1446,7 +1429,7 @@ mod tests {
 
     use adroit_model::repository::DiffKind;
 
-    use adroit_model::{State, Wait};
+    use crate::attention::Wait;
 
     /// The session `id` its server lists as standing in `state`.
     fn known(id: &str, state: State) -> Known {
@@ -1457,7 +1440,6 @@ mod tests {
             parent: None,
             dir: "/r".into(),
             state,
-            conversation: None,
         }
     }
 
@@ -1474,15 +1456,6 @@ mod tests {
             .get(&crate::testing::here(), &id)
             .cloned()
             .expect("listed")
-    }
-
-    fn process(pid: u32) -> adroit_model::Process {
-        adroit_model::Process {
-            key: format!("process-{pid}"),
-            pid,
-            name: format!("command-{pid}"),
-            ..Default::default()
-        }
     }
 
     #[test]
@@ -1514,15 +1487,15 @@ mod tests {
     #[test]
     fn a_folded_running_says_how_many_of_each_kind_run_leaving_out_those_none_do() {
         let s = RunningSummary {
-            sessions: 0,
-            agents: 1,
-            processes: 2,
+            sessions: 1,
+            agents: 2,
         };
-        assert_eq!(s.said(), "1 subagent · 2 processes");
+        assert_eq!(s.said(), "2 subagents · 1 session");
+        assert_eq!(RunningSummary::default().said(), "");
     }
 
     #[test]
-    fn running_lists_the_live_sessions_subagents_and_processes_under_one_heading() {
+    fn running_lists_the_live_sessions_and_subagents_under_one_heading() {
         let r = [
             tied("lead", Some("1"), &[Tie::OpenedBy]),
             tied("gone", None, &[Tie::Sent]),
@@ -1531,38 +1504,38 @@ mod tests {
             agent("toolu_1", "Survey", Standing::Running),
             agent("toolu_2", "Fix", Standing::Done),
         ];
-        let p = [process(1)];
         let none = HashSet::new();
-        let entries = running(&r, &a, &p, &none, &none, 5);
+        let entries = running(&r, &a, &none, &none, 5);
         assert_eq!(
             entries,
             [
-                heading(Group::Running, 3, false),
+                heading(Group::Running, 2, false),
                 Entry::Session(r[0].clone()),
                 Entry::Agent(a[0].clone()),
-                Entry::Process(p[0].clone()),
             ]
         );
         let list = Listing::Entries(entries);
         assert_eq!(list.group_at(2), Some(Group::Running));
         assert_eq!(list.group_at(9), None);
         assert_eq!(
-            running(&r, &a, &p, &HashSet::from([Group::Running]), &none, 5),
-            [heading(Group::Running, 3, true)]
+            running(&r, &a, &HashSet::from([Group::Running]), &none, 5),
+            [heading(Group::Running, 2, true)]
         );
-        assert!(running(&r[1..], &a[1..], &[], &none, &none, 5).is_empty());
+        assert!(running(&r[1..], &a[1..], &none, &none, 5).is_empty());
     }
 
     #[test]
-    fn running_shows_its_first_few_and_opens_a_process_and_back_to_it() {
-        let rows: Vec<_> = (1..=3).map(process).collect();
+    fn running_shows_its_first_few_and_opens_a_subagent_and_back_to_it() {
+        let rows: Vec<_> = (1..=3)
+            .map(|n| agent(&format!("toolu_{n}"), "Survey", Standing::Running))
+            .collect();
         let none = HashSet::new();
-        let entries = running(&[], &[], &rows, &none, &none, 1);
+        let entries = running(&[], &rows, &none, &none, 1);
         assert_eq!(
             entries,
             [
                 heading(Group::Running, 3, false),
-                Entry::Process(rows[0].clone()),
+                Entry::Agent(rows[0].clone()),
                 Entry::More {
                     group: Group::Running,
                     hidden: 2
@@ -1572,12 +1545,12 @@ mod tests {
         let list = Listing::Entries(entries);
         let mut drill = Drill::new(OVERVIEW);
         assert!(drill.open_at(&list, 1));
-        assert_eq!(drill.process(), Some("process-1"));
+        assert_eq!(drill.agent(), Some("toolu_1"));
         assert!(drill.shows_row());
         assert!(drill.back());
         assert_eq!(drill.selected(&list), Some(1));
         let opened = HashSet::from([Group::Running]);
-        assert_eq!(running(&[], &[], &rows, &none, &opened, 1).len(), 4);
+        assert_eq!(running(&[], &rows, &none, &opened, 1).len(), 4);
     }
 
     fn fact(label: &'static str, value: &str) -> Fact {
@@ -1613,10 +1586,10 @@ mod tests {
         assert!(about(&[], &HashSet::new()).is_empty());
     }
 
-    fn stats() -> adroit_model::ConversationStats {
-        adroit_model::ConversationStats {
+    fn stats() -> Stats {
+        Stats {
             model: Some("model-name".into()),
-            tokens: Some(adroit_model::Tokens {
+            tokens: Some(Tokens {
                 input: 12_345_678,
                 output: 45_210,
                 cached: 10_100_000,
@@ -1625,13 +1598,14 @@ mod tests {
             user_turns: 12,
             tool_calls: 340,
             context: Some((218_868, 1_000_000)),
+            cost_usd: None,
         }
     }
 
     #[test]
     fn the_last_input_is_the_latest_user_operation() {
         let s = known("s", State::Idle);
-        let input = |last: Option<u64>, stats: &adroit_model::ConversationStats, now| {
+        let input = |last: Option<u64>, stats: &Stats, now| {
             overview_facts(&s, stats, last, now)
                 .into_iter()
                 .find(|f| f.label == "Last input")
@@ -1645,7 +1619,7 @@ mod tests {
             input(Some(20000), &stats(), 17000).as_deref(),
             Some("0 s ago")
         );
-        let none = adroit_model::ConversationStats::default();
+        let none = Stats::default();
         assert_eq!(input(None, &none, 0), None);
     }
 
@@ -1661,7 +1635,16 @@ mod tests {
                 ("Activity", "12 prompts · 340 tools".to_string()),
             ]
         );
-        assert!(conversation_totals(&adroit_model::ConversationStats::default()).is_empty());
+        assert!(conversation_totals(&Stats::default()).is_empty());
+    }
+
+    #[test]
+    fn a_cost_the_turns_told_is_among_the_totals_in_dollars() {
+        let paid = Stats {
+            cost_usd: Some(1.234),
+            ..Stats::default()
+        };
+        assert_eq!(conversation_totals(&paid), [("Cost", "$1.23".to_string())]);
     }
 
     #[test]
@@ -1672,18 +1655,18 @@ mod tests {
         assert_eq!(gauge.used, 22);
         assert_eq!(gauge.left, "78% left");
         assert_eq!(gauge.note, "22% used · 219k / 1M tokens");
-        let windowless = adroit_model::ConversationStats {
+        let windowless = Stats {
             context: Some((500, 0)),
             ..stats()
         };
         assert!(context_gauge(&windowless).is_none());
-        assert!(context_gauge(&adroit_model::ConversationStats::default()).is_none());
+        assert!(context_gauge(&Stats::default()).is_none());
     }
 
     #[test]
     fn the_totals_leave_out_what_was_not_reported_and_count_in_the_singular() {
-        let quiet = adroit_model::ConversationStats {
-            tokens: Some(adroit_model::Tokens {
+        let quiet = Stats {
+            tokens: Some(Tokens {
                 input: 900,
                 output: 20,
                 cached: 0,
@@ -1695,7 +1678,7 @@ mod tests {
         let got = conversation_totals(&quiet);
         assert!(got.contains(&("Tokens used", "900 in · 20 out".into())));
         assert!(got.contains(&("Activity", "1 prompt · 1 tool".into())));
-        let silent = adroit_model::ConversationStats {
+        let silent = Stats {
             tokens: None,
             user_turns: 0,
             tool_calls: 0,
@@ -1743,7 +1726,7 @@ mod tests {
     fn the_state_badge_is_coloured_by_how_the_session_stands() {
         let tone = |state: State| {
             let s = known("s", state);
-            let got = overview_facts(&s, &adroit_model::ConversationStats::default(), None, 0);
+            let got = overview_facts(&s, &Stats::default(), None, 0);
             (got[0].value.clone(), got[0].tone)
         };
         assert_eq!(
@@ -1767,7 +1750,7 @@ mod tests {
     #[test]
     fn an_unknown_model_is_left_out() {
         let s = known("s", State::Idle);
-        let got = overview_facts(&s, &adroit_model::ConversationStats::default(), None, 0);
+        let got = overview_facts(&s, &Stats::default(), None, 0);
         assert_eq!(labels(&got), ["State"]);
     }
 
@@ -1848,7 +1831,7 @@ mod tests {
         // Nothing reported, no workspace and no conversation yet.
         let bare = about_facts(
             &listed(crate::testing::driven("s")),
-            &adroit_model::ConversationStats::default(),
+            &Stats::default(),
             &settings,
             None,
             Some(Path::new("/w")),

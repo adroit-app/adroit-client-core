@@ -6,19 +6,19 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use adroit_model::config::UsageSettings;
-use adroit_model::links::{Kind as LinkKind, Link, Links, Peer};
+use adroit_model::links::{Kind as LinkKind, Link, Peer};
 use adroit_model::repository::{Rev, Spot};
-use adroit_model::{ConversationStats, EnvironmentId, Note, Process, Requester, Tree};
+use adroit_model::{EnvironmentId, Note, Requester, Tree};
 use adroit_protocol::{
     Account, AgentFacts, DetailsWork, RepositorySight, Request, Seq, SessionRead, Sight,
     WorkSnapshot,
 };
 
 use super::{
-    Component, DetailsLayout, DetailsTab, Drill, Entry, Fact, Gauge, Gauged, Group, ItemRow,
-    Listing, Placed, Related, Scope, SessionTree, Shot, Source, Subject, Surface, TaskDetail,
-    TaskLine, TreeCard, View, about, context_gauge, file_link, gauges, grouped, newest_first,
-    related, running, session_tree_at, task_detail, timeline_entries, tree_at,
+    Component, DetailsLayout, DetailsTab, Drill, Entry, Fact, Gathered, Gauge, Gauged, Group,
+    ItemRow, Listing, Placed, Related, Scope, SessionTree, Shot, Source, Stats, Subject, Surface,
+    TaskDetail, TaskLine, TreeCard, View, about, context_gauge, file_link, gathered, gauges,
+    grouped, related, running, session_tree_at, task_detail, timeline_entries, tree_at,
 };
 use crate::content::{Opening, Showing, Tab};
 use crate::effect::Effect;
@@ -51,6 +51,8 @@ pub struct Shown {
     /// The sessions the server of the environment shown drives, which the
     /// one shown is told of among.
     pub sessions: Vec<Known>,
+    /// What the conversation of the session shown brought up and comes to.
+    pub gathered: Gathered,
 }
 
 /// A session the server of the environment shown drives, as the panel tells
@@ -67,9 +69,7 @@ pub struct Known {
     /// The folder it works in.
     pub dir: PathBuf,
     /// How it stands, as the window marks it.
-    pub state: adroit_model::State,
-    /// The agent's conversation it goes on in, once its server says.
-    pub conversation: Option<String>,
+    pub state: crate::attention::State,
 }
 
 impl Known {
@@ -82,10 +82,6 @@ impl Known {
             parent: summary.parent.clone(),
             dir: PathBuf::from(&summary.dir),
             state: driven.state(),
-            conversation: summary
-                .conversation
-                .clone()
-                .or_else(|| driven.conversation.conversation.clone()),
         }
     }
 }
@@ -96,6 +92,22 @@ pub(crate) fn follow_sessions(details: &mut Details, sessions: Vec<Known>) {
     if details.shown.sessions != sessions {
         details.shown.sessions = sessions;
     }
+}
+
+/// The panel gathers what it lists of the session shown from `shown`, its
+/// conversation, once for each event it applied.
+pub(crate) fn follow_conversation(details: &mut Details, shown: Option<&crate::driven::Driven>) {
+    let from = shown.map(|d| {
+        let c = &d.conversation;
+        (d.summary.id.clone(), c.seq(), c.parts().len())
+    });
+    if details.gathered_from == from {
+        return;
+    }
+    details.shown.gathered = shown
+        .map(|d| gathered(&d.conversation, std::path::Path::new(&d.summary.dir)))
+        .unwrap_or_default();
+    details.gathered_from = from;
 }
 
 impl Shown {
@@ -132,6 +144,9 @@ pub struct Details {
     tabs: HashMap<Subject, usize>,
     /// The work and the spot the selection was last brought in line with.
     refreshed: Option<(Seq, Option<Spot>)>,
+    /// The session the panel last gathered from, with the last of its events
+    /// and how many parts they made.
+    gathered_from: Option<(String, u64, usize)>,
 }
 
 /// A key on the details panel's list.
@@ -201,7 +216,14 @@ fn in_sight(details: &Details) -> Vec<(Placed, bool)> {
     tab.into_iter()
         .map(|p| (p, false))
         .chain(foot.into_iter().map(|p| (p, true)))
+        .filter(|(p, _)| !retired(p.component))
         .collect()
+}
+
+/// Whether the panel no longer draws `component`, which a layout written
+/// before may still name: the processes a session started in a terminal.
+pub fn retired(component: Component) -> bool {
+    component == Component::Processes
 }
 
 /// Whether a component of `component` is in sight.
@@ -217,7 +239,6 @@ fn group_of(component: Component) -> Option<Group> {
         Component::Timeline => Group::Timeline,
         Component::Timelines => Group::Timelines,
         Component::Running => Group::Running,
-        Component::Processes => Group::Processes,
         Component::About => Group::About,
         Component::Sessions => Group::Sessions,
         Component::Messages => Group::Messages,
@@ -542,7 +563,6 @@ fn opened(details: &mut Details, l: &Listing, entry: &Entry, how: Opening) -> Ve
         }
         Entry::Agent(_)
         | Entry::Message(_)
-        | Entry::Process(_)
         | Entry::Task(_)
         | Entry::Changed(_)
         | Entry::Commit(_)
@@ -708,7 +728,6 @@ fn used(details: &Details, entry: &Entry, how: Use) -> Vec<Effect> {
         Entry::Image(shot) => use_shot(shot, how, &details.shown.environment),
         Entry::Session(r) => use_related(r, how, &details.shown.environment),
         Entry::Requester(r) => use_requester(r, how, details),
-        Entry::Process(p) => copied(how, &p.command, "Copied the process command".into()),
         Entry::Message(n) => copied(how, &n.body, "Copied the message".into()),
         Entry::Fact(f) => copied(how, &f.value, format!("Copied {}", f.value)),
         Entry::Agent(a) => copied(
@@ -823,10 +842,12 @@ fn use_related(related: &Related, how: Use, environment: &EnvironmentId) -> Vec<
 
 /// Show `shot` in the content where `how` says, a file in its viewer, or copy
 /// or reveal its file as one of the files of Resources is, of `environment`.
+/// An image a message carries has no file to show, copy or reveal.
 fn use_shot(shot: &Shot, how: Use, environment: &EnvironmentId) -> Vec<Effect> {
     match (&shot.source, how) {
-        (_, Use::Open(how)) => {
-            let thing = shot_tab(shot, environment);
+        (Source::Message { .. }, _) => Vec::new(),
+        (Source::File { path, .. }, Use::Open(how)) => {
+            let thing = Tab::Viewer(environment.clone(), path.into());
             vec![match how {
                 Opening::Existing => Effect::Lightbox(thing),
                 how => Effect::Show { thing, how },
@@ -836,29 +857,25 @@ fn use_shot(shot: &Shot, how: Use, environment: &EnvironmentId) -> Vec<Effect> {
     }
 }
 
-/// What shows `shot` in the content: its file in its viewer, of
-/// `environment`.
-fn shot_tab(shot: &Shot, environment: &EnvironmentId) -> Tab {
-    match &shot.source {
-        Source::File { path, .. } => Tab::Viewer(environment.clone(), path.into()),
-    }
-}
-
-/// The images of the session shown, in their order, as the lightbox steps
-/// through them. A file of an environment not `local` is left out, as no
-/// viewer reads it.
-pub fn images(details: &Details, work: Option<&WorkSnapshot>, local: bool) -> Vec<Tab> {
-    let read = session_read(details, work);
-    let empty = Links::default();
-    let links = read.and_then(|r| r.links.as_ref()).unwrap_or(&empty);
+/// The image files of the session shown, in their order, as the lightbox
+/// steps through them. A file of an environment not `local` is left out, as
+/// no viewer reads it.
+pub fn images(details: &Details, local: bool) -> Vec<Tab> {
     if !local {
         return Vec::new();
     }
-    let mut shots = shots(links, read);
-    shots.truncate(details.shown.settings.links_kept);
-    shots
+    details
+        .shown
+        .gathered
+        .shots
         .iter()
-        .map(|s| shot_tab(s, &details.shown.environment))
+        .take(details.shown.settings.links_kept)
+        .filter_map(|s| match &s.source {
+            Source::File { path, .. } => {
+                Some(Tab::Viewer(details.shown.environment.clone(), path.into()))
+            }
+            Source::Message { .. } => None,
+        })
         .collect()
 }
 
@@ -940,8 +957,7 @@ fn rows_of(
     }
     let shown = shown_known(details);
     let read = session_read(details, work);
-    let empty = Links::default();
-    let links = read.and_then(|r| r.links.as_ref()).unwrap_or(&empty);
+    let links = &details.shown.gathered.links;
     let ties = || {
         let sessions: Vec<&Known> = details.shown.sessions.iter().collect();
         shown
@@ -993,35 +1009,13 @@ fn rows_of(
                 shown.and_then(row).into_iter().chain(rows).collect();
             session_timelines(rows, &folded, opened, first(usize::MAX))
         }
-        Component::Running => {
-            let processes = read
-                .and_then(|r| r.processes.as_deref())
-                .unwrap_or_default();
-            running(
-                &ties(),
-                &links.agents,
-                processes,
-                &folded,
-                opened,
-                first(d.links_shown),
-            )
-        }
-        Component::Processes => {
-            let rows = read
-                .and_then(|r| r.processes.as_deref())
-                .unwrap_or_default()
-                .iter()
-                .cloned()
-                .map(Entry::Process)
-                .collect();
-            grouped(
-                Group::Processes,
-                rows,
-                &folded,
-                opened,
-                first(d.links_shown),
-            )
-        }
+        Component::Running => running(
+            &ties(),
+            &links.agents,
+            &folded,
+            opened,
+            first(d.links_shown),
+        ),
         Component::About => about(&details.shown.about, &folded),
         Component::Sessions => {
             let rows = ties().into_iter().map(Entry::Session).collect();
@@ -1079,9 +1073,8 @@ fn rows_of(
             grouped(Group::Prompts, rows, &folded, opened, first(d.links_shown))
         }
         Component::Images => {
-            let mut shots = shots(links, read);
-            shots.truncate(d.links_kept);
-            let rows = shots.into_iter().map(Entry::Image).collect();
+            let shots = details.shown.gathered.shots.iter().take(d.links_kept);
+            let rows = shots.cloned().map(Entry::Image).collect();
             grouped(Group::Images, rows, &folded, opened, first(d.links_shown))
         }
         _ => Vec::new(),
@@ -1195,16 +1188,6 @@ pub fn log(details: &Details, work: Option<&WorkSnapshot>) -> Option<View> {
     Some(View::of(worktree.clone(), read.clone()))
 }
 
-/// The images: the image files of `links` there are small copies of in
-/// `read`, newest first.
-fn shots(links: &Links, read: Option<&SessionRead>) -> Vec<Shot> {
-    let files = links.images.iter().filter_map(|f| {
-        let thumb = read?.thumbs.get(&f.path)?;
-        Some(Shot::file(&f.path, f.touch, f.at_ms, thumb.clone()))
-    });
-    newest_first(files.collect())
-}
-
 /// What was read of the worktree shown for the row opened: a change's files
 /// or a file's diff.
 pub fn repository(details: &Details, work: Option<&WorkSnapshot>) -> Option<View> {
@@ -1225,19 +1208,13 @@ pub fn list(details: &Details, work: Option<&WorkSnapshot>) -> Option<Listing> {
         .filter(Listing::is_list)
 }
 
-/// What the conversation of the session shown says of itself, while it is
-/// the conversation it goes on in.
-pub fn stats(details: &Details, work: Option<&WorkSnapshot>) -> Option<ConversationStats> {
-    let conversation = session_read(details, work)?.conversation.as_ref()?;
-    goes_on_in(details, &conversation.id).then(|| conversation.stats.clone())
-}
-
-/// Whether `conversation` is the one the session shown goes on in: the one
-/// its server says, or whichever the host read for it while it says none.
-fn goes_on_in(details: &Details, conversation: &str) -> bool {
-    shown_known(details)
-        .and_then(|s| s.conversation.as_deref())
-        .is_none_or(|c| c == conversation)
+/// What the conversation of the session shown comes to, while one is shown.
+pub fn stats(details: &Details) -> Option<&Stats> {
+    details
+        .shown
+        .session
+        .as_ref()
+        .map(|_| &details.shown.gathered.stats)
 }
 
 /// The gauges of the agent's usage: how full the shown conversation's
@@ -1252,36 +1229,17 @@ pub fn usage(details: &Details, work: Option<&WorkSnapshot>, now_ms: u64) -> Vec
             .unwrap_or_default(),
         _ => Vec::new(),
     };
-    let context = stats(details, work).and_then(|stats| {
-        let asked = session_read(details, work)?
-            .context
-            .as_ref()
-            .filter(|c| goes_on_in(details, &c.conversation))
-            .map(|c| c.context);
-        context_gauge(&ConversationStats {
-            context: stats.context.or(asked),
-            ..stats
-        })
-    });
-    if let Some(gauge) = context {
+    if let Some(gauge) = stats(details).and_then(context_gauge) {
         out.insert(0, gauge);
     }
     out
 }
 
 /// The subagent opened.
-pub fn opened_agent(
-    details: &Details,
-    work: Option<&WorkSnapshot>,
-) -> Option<adroit_model::subagents::Agent> {
+pub fn opened_agent(details: &Details) -> Option<adroit_model::subagents::Agent> {
     let call = details.drill.agent()?;
-    session_read(details, work)?
-        .links
-        .as_ref()?
-        .agents
-        .iter()
-        .find(|a| a.call == call)
-        .cloned()
+    let agents = &details.shown.gathered.links.agents;
+    agents.iter().find(|a| a.call == call).cloned()
 }
 
 /// The message opened.
@@ -1295,30 +1253,11 @@ pub fn opened_note(details: &Details, work: Option<&WorkSnapshot>) -> Option<Not
         .cloned()
 }
 
-/// The process opened.
-pub fn opened_process(details: &Details, work: Option<&WorkSnapshot>) -> Option<Process> {
-    let key = details.drill.process()?;
-    session_read(details, work)?
-        .processes
-        .as_ref()?
-        .iter()
-        .find(|p| p.key == key)
-        .cloned()
-}
-
 /// The prompt opened.
-pub fn opened_prompt(
-    details: &Details,
-    work: Option<&WorkSnapshot>,
-) -> Option<adroit_model::links::Prompt> {
+pub fn opened_prompt(details: &Details) -> Option<adroit_model::links::Prompt> {
     let turn = details.drill.prompt()?;
-    session_read(details, work)?
-        .links
-        .as_ref()?
-        .prompts
-        .iter()
-        .find(|p| p.turn == turn)
-        .cloned()
+    let prompts = &details.shown.gathered.links.prompts;
+    prompts.iter().find(|p| p.turn == turn).cloned()
 }
 
 /// The task opened, of the session it was opened from.
@@ -1383,10 +1322,7 @@ pub fn timelines_wanted(details: &Details, work: Option<&WorkSnapshot>) -> BTree
     let Some(tree) = work.map(|w| w.tree.tree()) else {
         return BTreeSet::new();
     };
-    let peers = session_read(details, work)
-        .and_then(|r| r.links.as_ref())
-        .map(|l| l.peers.as_slice())
-        .unwrap_or_default();
+    let peers = &details.shown.gathered.links.peers;
     in_sight(details)
         .iter()
         .filter(|(p, _)| p.component == Component::Timelines)
@@ -1481,35 +1417,12 @@ pub fn lists_profiles(details: &Details) -> bool {
     details.shown.open && shows(details, Component::Profiles)
 }
 
-/// What the host keeps read for the panel: the shown session's conversation,
-/// and, for the components in sight, its links, messages and processes, the
-/// spots of the worktree shown and the account's usage.
+/// What the host keeps read for the panel: the shown session's messages and
+/// timeline, the spots of the worktree shown and the account's usage.
 pub(crate) fn sight(details: &Details) -> Sight {
     let shown = &details.shown;
     let of_window = shown.subject() == Subject::Session;
     let has = |c| of_window && shows(details, c);
-    let reads_entries = [
-        Component::Prompts,
-        Component::Running,
-        Component::Processes,
-        Component::Sessions,
-        Component::Messages,
-        Component::Requests,
-        Component::Subagents,
-        Component::Artifacts,
-        Component::Images,
-        Component::Links,
-        Component::Pulls,
-        Component::Issues,
-        Component::Files,
-    ]
-    .into_iter()
-    .any(has)
-        // The sessions it messaged are read from its conversation.
-        || (of_window
-            && in_sight(details).iter().any(|(p, _)| {
-                p.component == Component::Timelines && p.scope() == Scope::Related
-            }));
     let mut spots = Vec::new();
     if has(Component::Change) || has(Component::Changes) {
         spots.push(Spot::Files(Rev::WorkingCopy));
@@ -1533,7 +1446,6 @@ pub(crate) fn sight(details: &Details) -> Sight {
     Sight {
         session: shown.session.clone(),
         details: shown.open,
-        overview: reads_entries,
         repositories,
         usage: shown.usage.clone().filter(|_| {
             Component::ALL.iter().any(|c| {
@@ -1558,7 +1470,7 @@ pub(crate) fn refresh(details: &mut Details, work: Option<&WorkSnapshot>) {
     }
 }
 
-/// A subagent, process or task opened that the entries no longer list is
+/// A subagent or task opened that the entries no longer list is
 /// gone back from.
 pub(crate) fn forget_gone(details: &mut Details, work: Option<&DetailsWork>) {
     let read = details
@@ -1566,21 +1478,18 @@ pub(crate) fn forget_gone(details: &mut Details, work: Option<&DetailsWork>) {
         .session
         .as_ref()
         .and_then(|id| work?.sessions.get(id));
-    let gone = details.drill.agent().is_some_and(|call| {
-        !read
-            .and_then(|r| r.links.as_ref())
-            .is_some_and(|l| l.agents.iter().any(|a| a.call == call))
-    }) || details.drill.process().is_some_and(|key| {
-        !read
-            .and_then(|r| r.processes.as_ref())
-            .is_some_and(|rows| rows.iter().any(|p| p.key == key))
-    }) || details.drill.task().is_some_and(|id| {
-        let read = match details.drill.task_session() {
-            Some(session) => work.and_then(|w| w.sessions.get(session)),
-            None => read,
-        };
-        timeline_of(read).task(id).is_none()
-    });
+    let agents = &details.shown.gathered.links.agents;
+    let gone = details
+        .drill
+        .agent()
+        .is_some_and(|call| !agents.iter().any(|a| a.call == call))
+        || details.drill.task().is_some_and(|id| {
+            let read = match details.drill.task_session() {
+                Some(session) => work.and_then(|w| w.sessions.get(session)),
+                None => read,
+            };
+            timeline_of(read).task(id).is_none()
+        });
     if gone {
         details.drill.back();
     }
@@ -1625,15 +1534,15 @@ pub(crate) mod tests {
 
     use crate::testing::here;
     use std::collections::BTreeMap;
-    use std::sync::Arc;
 
     use adroit_model::Agent;
-    use adroit_model::links::{Peer, Touch};
+    use adroit_model::links::{Links, Touch};
     use adroit_model::repository::{DiffKind, DiffLine, Listing as Read, Rev};
     use adroit_model::subagents::{Agent as Subagent, Standing};
     use adroit_model::usage::{Limit, Severity, Window};
     use adroit_protocol::{
-        AgentsWork, ContextRead, ConversationRead, DetailsChange, RepositoryRead, Request,
+        AgentsWork, Content, DetailsChange, EventKind, RepositoryRead, Request, Role, SessionEvent,
+        SessionReply, Usage,
     };
 
     use super::*;
@@ -1695,10 +1604,101 @@ pub(crate) mod tests {
         }
     }
 
-    fn with_links(links: Links) -> SessionRead {
-        SessionRead {
-            links: Some(links),
-            ..Default::default()
+    /// Event `seq` of the conversation of the session `id`.
+    fn event(id: &str, seq: u64, kind: EventKind) -> Msg {
+        Msg::Driven {
+            environment: here(),
+            session: id.into(),
+            reply: SessionReply::Event(SessionEvent { seq, at: 0, kind }),
+        }
+    }
+
+    /// The events of a conversation of the session `id` that brings up
+    /// `links`, from its first: each address said, each file read or edited,
+    /// each image file read, each prompt and each subagent started, the
+    /// oldest first. A file only mentioned, or a peer, is not told by
+    /// events.
+    fn told(id: &str, links: &Links) -> Vec<Msg> {
+        let mut kinds: Vec<EventKind> = Vec::new();
+        let message = |kinds: &mut Vec<EventKind>, role: Role, text: String| {
+            let message = format!("m{}", kinds.len());
+            kinds.extend([
+                EventKind::MessageStarted {
+                    message: message.clone(),
+                    role,
+                },
+                EventKind::MessageDelta {
+                    message: message.clone(),
+                    content: Content::Text { text },
+                },
+                EventKind::MessageEnded { message },
+            ]);
+        };
+        assert!(links.peers.is_empty(), "no event tells a peer");
+        for prompt in links.prompts.iter().rev() {
+            message(&mut kinds, Role::User, prompt.text.clone());
+        }
+        for link in links.artifacts.iter().chain(&links.urls).rev() {
+            let text = match &link.title {
+                Some(title) => format!("[{title}]({})", link.target),
+                None => link.target.clone(),
+            };
+            message(&mut kinds, Role::Assistant, text);
+        }
+        let read = |path: &str, touch: Touch| {
+            let name = match touch {
+                Touch::Read => "Read",
+                Touch::Edited => "Edit",
+                Touch::Mentioned => panic!("no event tells a file only mentioned"),
+            };
+            (name, serde_json::json!({ "file_path": path }))
+        };
+        let files = links.files.iter().rev().map(|l| match l.kind {
+            LinkKind::File(touch) => read(&l.target, touch),
+            _ => panic!("not a file: {l:?}"),
+        });
+        let images = links.images.iter().rev().map(|f| read(&f.path, f.touch));
+        for (n, (name, input)) in files.chain(images).enumerate().collect::<Vec<_>>() {
+            kinds.push(EventKind::ToolCalled {
+                tool: format!("file{n}"),
+                parent: None,
+                name: name.into(),
+                input,
+            });
+        }
+        for agent in links.agents.iter().rev() {
+            kinds.push(EventKind::ToolCalled {
+                tool: agent.call.clone(),
+                parent: None,
+                name: "Task".into(),
+                input: serde_json::json!({
+                    "description": agent.description,
+                    "prompt": agent.prompt,
+                }),
+            });
+            if agent.standing != Standing::Running {
+                kinds.push(EventKind::ToolFinished {
+                    tool: agent.call.clone(),
+                    output: String::new(),
+                    failed: matches!(agent.standing, Standing::Failed | Standing::Stopped),
+                    diffs: Vec::new(),
+                });
+            }
+        }
+        kinds
+            .into_iter()
+            .enumerate()
+            .map(|(n, kind)| event(id, n as u64 + 1, kind))
+            .collect()
+    }
+
+    /// The server says the log of the session `id` starts over, so its
+    /// conversation is told nothing yet.
+    fn started_over(id: &str) -> Msg {
+        Msg::Driven {
+            environment: here(),
+            session: id.into(),
+            reply: SessionReply::Truncated { first: 1 },
         }
     }
 
@@ -1765,7 +1765,6 @@ pub(crate) mod tests {
             .map(|s| {
                 (
                     s.session,
-                    s.overview,
                     s.repositories
                         .into_iter()
                         .map(|r| (r.worktree, r.spot))
@@ -1777,14 +1776,13 @@ pub(crate) mod tests {
             sights,
             [
                 // As the settings are first taken in, with nothing shown.
-                (None, true, vec![]),
+                (None, vec![]),
                 (
                     Some("a".into()),
-                    true,
                     vec![("/w".into(), Spot::Files(Rev::WorkingCopy))]
                 ),
-                (Some("a".into()), false, vec![("/w".into(), Spot::Log)]),
-                (None, false, vec![("/w".into(), Spot::Log)]),
+                (Some("a".into()), vec![("/w".into(), Spot::Log)]),
+                (None, vec![("/w".into(), Spot::Log)]),
             ]
         );
     }
@@ -1885,7 +1883,8 @@ pub(crate) mod tests {
         ];
         for (keys, want) in cases {
             let run = scenario()
-                .event(work(read("a", with_links(links.clone()))))
+                .event(work(DetailsWork::default()))
+                .send_all(told("a", &links))
                 .send_all([shown(Some("a"), None), Msg::DetailsTab(RESOURCES)])
                 .send_all(keys.iter().copied().map(Msg::DetailsKey));
             assert_eq!(local(&run), want, "{keys:?}");
@@ -1894,25 +1893,16 @@ pub(crate) mod tests {
 
     #[test]
     fn opening_a_session_row_shows_it_while_it_runs() {
-        let peers = |name: &str| Links {
-            peers: vec![Peer {
-                name: name.into(),
-                sent: true,
-                received: false,
-            }],
-            ..Default::default()
-        };
+        use crate::testing::{driven, drives};
         let running = scenario()
-            .event(work(read("a", with_links(peers("b")))))
+            .send(drives([
+                driven("a").name("a").dir("/w").code("k7f3"),
+                driven("b").name("b").dir("/w").parent("k7f3"),
+            ]))
             .send_all([shown(Some("a"), None), Msg::DetailsTab(AGENTS)])
             .send_all([Msg::DetailsKey(Key::Down), Msg::DetailsKey(Key::Open)]);
         assert_eq!(local(&running), [Effect::ShowSession(here(), "b".into())]);
-        let gone = scenario()
-            .event(work(read("a", with_links(peers("gone")))))
-            .send_all([shown(Some("a"), None), Msg::DetailsTab(AGENTS)])
-            .send(Msg::DetailsClick(1));
-        assert_eq!(local(&gone), [Effect::Notice("gone is not running".into())]);
-        let revealed = gone.send(Msg::DetailsKey(Key::Reveal));
+        let revealed = running.send(Msg::DetailsKey(Key::Reveal));
         assert_eq!(local(&revealed), []);
     }
 
@@ -1926,7 +1916,8 @@ pub(crate) mod tests {
             ..Default::default()
         };
         let run = scenario()
-            .event(work(read("a", with_links(links))))
+            .event(work(DetailsWork::default()))
+            .send_all(told("a", &links))
             .send_all([shown(Some("a"), None), Msg::DetailsTab(RESOURCES)])
             .send_all([Msg::DetailsKey(Key::Down), Msg::DetailsKey(Key::Fold)]);
         let d = &run.state().details;
@@ -1966,7 +1957,8 @@ pub(crate) mod tests {
             .event(crate::config::testing::configured(
                 "[details]\nlinks_shown = 2\n",
             ))
-            .event(work(read("a", with_links(links))))
+            .event(work(DetailsWork::default()))
+            .send_all(told("a", &links))
             .send_all([shown(Some("a"), None), Msg::DetailsTab(RESOURCES)]);
         // Rows: heading, two files, the row to show all.
         let all = run.send(Msg::DetailsClick(3));
@@ -1981,34 +1973,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn process_rows_are_available_without_a_transcript_and_follow_only_the_shown_session() {
-        let processes = SessionRead {
-            processes: Some(vec![Process {
-                key: "process-123".into(),
-                pid: 123,
-                name: "server".into(),
-                ..Default::default()
-            }]),
-            ..Default::default()
-        };
-        let run = scenario()
-            .event(work(read("session-one", processes)))
-            .send(shown(Some("session-one"), None));
-        let Some(Listing::Entries(entries)) = entries_of(&run) else {
-            panic!("processes without transcript links")
-        };
-        assert!(
-            entries
-                .iter()
-                .any(|e| matches!(e, Entry::Process(p) if p.pid == 123))
-        );
-        let other = entries_of(&run.send(shown(Some("session-two"), None)));
-        assert!(
-            !matches!(other, Some(Listing::Entries(e)) if e.iter().any(|e| matches!(e, Entry::Process(_))))
-        );
-    }
-
-    #[test]
     fn resources_list_the_images_of_the_session_shown_after_its_artifacts() {
         let links = Links {
             artifacts: vec![link(LinkKind::Artifact, "https://claude.ai/artifact/a")],
@@ -2016,16 +1980,13 @@ pub(crate) mod tests {
             images: vec![adroit_model::links::ImageFile {
                 path: "/w/plot.png".into(),
                 touch: Touch::Edited,
-                at_ms: Some(5),
+                at_ms: None,
             }],
             ..Default::default()
         };
-        let read_now = SessionRead {
-            thumbs: BTreeMap::from([("/w/plot.png".to_string(), None)]),
-            ..with_links(links)
-        };
         let run = scenario()
-            .event(work(read("s1", read_now)))
+            .event(work(DetailsWork::default()))
+            .send_all(told("s1", &links))
             .send_all([shown(Some("s1"), None), Msg::DetailsTab(RESOURCES)]);
         let Some(Listing::Entries(entries)) = entries_of(&run) else {
             panic!("no entries");
@@ -2041,46 +2002,57 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn resources_show_the_image_files_they_have_small_copies_of_newest_first() {
-        let image = |path: &str, at_ms: u64| adroit_model::links::ImageFile {
-            path: path.into(),
-            touch: Touch::Read,
-            at_ms: Some(at_ms),
+    fn an_image_a_message_carries_is_listed_with_its_small_copy_and_opens_nothing() {
+        let image = [
+            EventKind::MessageStarted {
+                message: "u1".into(),
+                role: Role::User,
+            },
+            EventKind::MessageDelta {
+                message: "u1".into(),
+                content: Content::Image {
+                    media_type: "image/png".into(),
+                    data: "AA==".into(),
+                },
+            },
+        ];
+        let run = || {
+            scenario()
+                .event(work(DetailsWork::default()))
+                .send_all(
+                    image
+                        .clone()
+                        .into_iter()
+                        .enumerate()
+                        .map(|(n, kind)| event("a", n as u64 + 1, kind)),
+                )
+                .send_all([shown(Some("a"), Some("/w")), Msg::DetailsTab(RESOURCES)])
         };
-        let thumb: Arc<str> = "data:image/png;base64,AA==".into();
-        let read_now = SessionRead {
-            links: Some(Links {
-                images: vec![
-                    image("/w/a.png", 1),
-                    image("/w/b.png", 3),
-                    image("/w/c.png", 4),
-                ],
-                ..Default::default()
-            }),
-            thumbs: BTreeMap::from([
-                ("/w/a.png".to_string(), Some(thumb.clone())),
-                ("/w/b.png".to_string(), None),
-            ]),
-            ..Default::default()
+        let Some(Listing::Entries(entries)) = entries_of(&run()) else {
+            panic!("no entries");
         };
-        let got = shots(read_now.links.as_ref().unwrap(), Some(&read_now));
-        assert_eq!(
-            got.iter()
-                .map(|s| (s.at_ms, s.thumb.clone()))
-                .collect::<Vec<_>>(),
-            [(Some(3), None), (Some(1), Some(thumb))]
-        );
+        let Some(Entry::Image(shot)) = entries.get(1) else {
+            panic!("no image: {entries:?}");
+        };
+        assert_eq!(shot.thumb.as_deref(), Some("data:image/png;base64,AA=="));
+        for key in [Key::Open, Key::Copy, Key::Reveal] {
+            let used = run().send_all([Msg::DetailsKey(Key::Down), Msg::DetailsKey(key)]);
+            assert_eq!(local(&used), [], "{key:?}");
+        }
+        assert!(images(&run().state().details, true).is_empty());
     }
 
     #[test]
-    fn a_session_the_server_drives_shows_what_was_read_under_its_id_though_the_tree_lists_none() {
+    fn a_session_the_server_drives_lists_what_its_conversation_brought_up_though_the_tree_lists_none()
+     {
         let links = Links {
             urls: vec![link(LinkKind::Url, "https://a.dev")],
             ..Default::default()
         };
         let run = scenario()
-            .event(snapshot().details(read("d1", with_links(links))))
+            .event(snapshot())
             .send(crate::testing::drives([crate::testing::driven("d1")]))
+            .send_all(told("d1", &links))
             .send_all([shown(Some("d1"), None), Msg::DetailsTab(RESOURCES)]);
         assert_eq!(run.state().details.shown.session.as_deref(), Some("d1"));
         let Some(Listing::Entries(entries)) = entries_of(&run) else {
@@ -2094,24 +2066,20 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn resources_list_links_only_for_the_session_they_were_read_for() {
+    fn resources_list_links_only_for_the_session_whose_conversation_brought_them_up() {
         let links = Links {
             urls: vec![link(LinkKind::Url, "https://a.dev")],
             ..Default::default()
         };
         let resources = |id: Option<&str>| [shown(id, None), Msg::DetailsTab(RESOURCES)];
-        let run = scenario().event(work(read("s1", with_links(links))));
-        assert!(entries_of(&run.send_all(resources(Some("s1")))).is_some());
-        let run = scenario().event(work(read(
-            "s1",
-            with_links(Links {
-                urls: vec![link(LinkKind::Url, "https://a.dev")],
-                ..Default::default()
-            }),
-        )));
-        assert!(entries_of(&run.send_all(resources(Some("s2")))).is_none());
-        let run = scenario().event(work(read("s1", SessionRead::default())));
-        assert!(entries_of(&run.send_all(resources(None))).is_none());
+        let run = || {
+            scenario()
+                .event(work(DetailsWork::default()))
+                .send_all(told("s1", &links))
+        };
+        assert!(entries_of(&run().send_all(resources(Some("s1")))).is_some());
+        assert!(entries_of(&run().send_all(resources(Some("s2")))).is_none());
+        assert!(entries_of(&run().send_all(resources(None))).is_none());
     }
 
     #[test]
@@ -2176,23 +2144,15 @@ pub(crate) mod tests {
             ..Default::default()
         };
         let opened = scenario()
-            .event(work(read("a", with_links(links))))
+            .event(work(DetailsWork::default()))
+            .send_all(told("a", &links))
             .send(shown(Some("a"), None))
             .send_all([Msg::DetailsKey(Key::Down), Msg::DetailsKey(Key::Open)]);
         assert_eq!(opened.state().details.drill.agent(), Some("toolu_1"));
-        assert!(
-            opened_agent(
-                &opened.state().details,
-                opened.state().hosts.own().work.as_ref()
-            )
-            .is_some()
-        );
+        assert!(opened_agent(&opened.state().details).is_some());
         let scrolled = opened.send(Msg::DetailsKey(Key::Down));
         assert_eq!(local(&scrolled), [Effect::ScrollDetails(Scroll::Down)]);
-        let gone = scrolled.event(patch(2).change(DetailsChange::Links {
-            session: "a".into(),
-            links: Links::default(),
-        }));
+        let gone = scrolled.send(started_over("a"));
         assert_eq!(gone.state().details.drill.agent(), None);
     }
 
@@ -2211,7 +2171,6 @@ pub(crate) mod tests {
             .event(work(read(
                 "a",
                 SessionRead {
-                    links: Some(Links::default()),
                     notes: Some(vec![note]),
                     ..Default::default()
                 },
@@ -2237,7 +2196,6 @@ pub(crate) mod tests {
                 .event(work(read(
                     "a",
                     SessionRead {
-                        links: Some(Links::default()),
                         requesters: vec![Requester {
                             code: "k7f3".parse().unwrap(),
                             name: "lead".into(),
@@ -2280,7 +2238,6 @@ pub(crate) mod tests {
     /// A tree `goal` whose task `a` is done, `b` in progress and `c` to do.
     fn working() -> SessionRead {
         SessionRead {
-            links: Some(Links::default()),
             timeline: Some(journal(serde_json::json!([
                 {"op": "add", "id": "goal", "title": "Goal"},
                 {"op": "add", "id": "a", "parent": "goal", "title": "A", "status": "completed"},
@@ -2364,7 +2321,6 @@ pub(crate) mod tests {
             })
             .collect();
         SessionRead {
-            links: Some(Links::default()),
             timeline: Some(journal(serde_json::Value::Array(ops))),
             ..Default::default()
         }
@@ -2455,7 +2411,6 @@ pub(crate) mod tests {
             .event(work(read(
                 "a",
                 SessionRead {
-                    links: Some(Links::default()),
                     ..Default::default()
                 },
             )))
@@ -2466,7 +2421,6 @@ pub(crate) mod tests {
     /// A tree `id` begun at `at_ms`, with a task done and one to do.
     fn begun(id: &str, at_ms: u64) -> SessionRead {
         SessionRead {
-            links: Some(Links::default()),
             timeline: Some(vec![adroit_model::timeline::Entry {
                 at_ms,
                 ops: serde_json::from_value(serde_json::json!([
@@ -2691,44 +2645,35 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_foot_shows_the_context_asked_for_only_while_its_conversation_goes_on() {
-        let conversation = |id: &str| ConversationRead {
-            id: id.into(),
-            stats: ConversationStats::default(),
-        };
-        let asked = |id: &str| ContextRead {
-            conversation: id.into(),
-            context: (50_000, 200_000),
-        };
+    fn the_foot_shows_the_context_the_latest_turn_told_before_the_account_s_limits() {
         let limits = vec![Limit {
             window: Window::Session,
             percent: 10.0,
             resets_ms: None,
             severity: Severity::Normal,
         }];
-        // (conversation read, context asked of, usage shown, gauges, the
-        // first a context's)
-        let cases = [
-            (
-                "a-conversation",
-                "a-conversation",
-                Some(Agent::Claude),
-                2,
-                true,
-            ),
-            ("a-conversation", "old", Some(Agent::Claude), 1, false),
-            ("old", "a-conversation", Some(Agent::Claude), 1, false),
-            ("a-conversation", "a-conversation", None, 1, true),
-        ];
-        for (read_id, asked_id, usage_of, count, context) in cases {
-            let mut details = read(
-                "a",
-                SessionRead {
-                    conversation: Some(conversation(read_id)),
-                    context: Some(asked(asked_id)),
-                    ..Default::default()
+        let turn = |context: bool| {
+            [
+                EventKind::TurnStarted { turn: "t".into() },
+                EventKind::TurnEnded {
+                    turn: "t".into(),
+                    usage: Some(Usage {
+                        context_tokens: context.then_some(50_000),
+                        context_limit: Some(200_000),
+                        ..Usage::default()
+                    }),
                 },
-            );
+            ]
+        };
+        // (whether the turn told the context, whether the account has
+        // limits, gauges, the first a context's)
+        let cases = [
+            (true, true, 2, true),
+            (false, true, 1, false),
+            (true, false, 1, true),
+        ];
+        for (told_context, limited, count, context) in cases {
+            let mut details = DetailsWork::default();
             details.usage.insert(
                 Account {
                     agent: Agent::Claude,
@@ -2737,9 +2682,12 @@ pub(crate) mod tests {
                 limits.clone(),
             );
             let run = scenario()
-                .event(
-                    work(details)
-                        .with(|w| w.agents = with_usage(Agent::Claude, usage_of.is_some())),
+                .event(work(details).with(|w| w.agents = with_usage(Agent::Claude, limited)))
+                .send_all(
+                    turn(told_context)
+                        .into_iter()
+                        .enumerate()
+                        .map(|(n, kind)| event("a", n as u64 + 1, kind)),
                 )
                 .send(shown(Some("a"), None));
             let got = usage(
@@ -2750,7 +2698,7 @@ pub(crate) mod tests {
             assert_eq!(
                 (got.len(), got[0].context()),
                 (count, context),
-                "{read_id} {asked_id} {usage_of:?}"
+                "{told_context} {limited}"
             );
         }
     }
@@ -2832,17 +2780,15 @@ pub(crate) mod tests {
 
     #[test]
     fn a_row_under_running_folds_running() {
-        let processes = SessionRead {
-            processes: Some(vec![Process {
-                key: "process-1".into(),
-                pid: 1,
-                name: "server".into(),
-                ..Default::default()
-            }]),
-            ..Default::default()
+        let task = EventKind::ToolCalled {
+            tool: "toolu_1".into(),
+            parent: None,
+            name: "Task".into(),
+            input: serde_json::json!({ "description": "Look around" }),
         };
         let run = scenario()
-            .event(work(read("a", processes)))
+            .event(work(DetailsWork::default()))
+            .send(event("a", 1, task))
             .send(shown(Some("a"), None))
             .send_all([Msg::DetailsKey(Key::Down), Msg::DetailsKey(Key::Fold)]);
         assert!(is_folded(&run.state().details, Group::Running));
@@ -2888,7 +2834,7 @@ pub(crate) mod tests {
         for sheet in [AGENTS, RESOURCES] {
             let run = scenario().send_all([shown(Some("a"), Some("/w")), Msg::DetailsTab(sheet)]);
             let sight = watched(&run).last().cloned().unwrap();
-            assert!(sight.overview, "{sheet:?}");
+            assert_eq!(sight.session.as_deref(), Some("a"), "{sheet:?}");
             assert!(sight.repositories.is_empty(), "{sheet:?}");
         }
     }
@@ -2896,24 +2842,18 @@ pub(crate) mod tests {
     /// Resources of `a` listing an image file and, older, another: rows
     /// Images heading, the newer, the older.
     pub(crate) fn with_images() -> Scenario {
-        let image = |path: &str, at_ms| adroit_model::links::ImageFile {
+        let image = |path: &str| adroit_model::links::ImageFile {
             path: path.into(),
             touch: Touch::Edited,
-            at_ms: Some(at_ms),
+            at_ms: None,
         };
-        let read_now = SessionRead {
-            links: Some(Links {
-                images: vec![image("/w/plot.png", 1), image("/w/chart.png", 5)],
-                ..Default::default()
-            }),
-            thumbs: BTreeMap::from([
-                ("/w/plot.png".to_string(), None),
-                ("/w/chart.png".to_string(), None),
-            ]),
+        let links = Links {
+            images: vec![image("/w/chart.png"), image("/w/plot.png")],
             ..Default::default()
         };
         scenario()
-            .event(work(read("a", read_now)))
+            .event(work(DetailsWork::default()))
+            .send_all(told("a", &links))
             .send_all([shown(Some("a"), Some("/w")), Msg::DetailsTab(RESOURCES)])
     }
 
@@ -2983,13 +2923,9 @@ pub(crate) mod tests {
     fn the_lightbox_holds_the_images_of_resources_in_their_order() {
         let file = Tab::Viewer(here(), "/w/plot.png".into());
         let run = with_images();
-        let work = run.state().hosts.work(&here());
-        assert_eq!(
-            images(&run.state().details, work, true),
-            [chart_tab(), file]
-        );
+        assert_eq!(images(&run.state().details, true), [chart_tab(), file]);
         // A work machine's files are read on this computer by no viewer.
-        assert!(images(&run.state().details, work, false).is_empty());
+        assert!(images(&run.state().details, false).is_empty());
     }
 
     #[test]
@@ -3005,7 +2941,8 @@ pub(crate) mod tests {
         ];
         for (key, want) in cases {
             let run = scenario()
-                .event(work(read("a", with_links(links.clone()))))
+                .event(work(DetailsWork::default()))
+                .send_all(told("a", &links))
                 .send_all([shown(Some("a"), None), Msg::DetailsTab(RESOURCES)])
                 .send_all([Msg::DetailsKey(Key::Down), Msg::DetailsKey(key)]);
             assert_eq!(local(&run), want, "{key:?}");
@@ -3039,19 +2976,26 @@ pub(crate) mod tests {
         assert_eq!(run.state().details.shown.session, None);
     }
     /// A file and an address the session `a` came across.
-    fn file_and_url() -> SessionRead {
-        with_links(Links {
-            urls: vec![link(LinkKind::Url, "https://a.dev")],
-            files: vec![link(LinkKind::File(Touch::Read), "/w/a.rs")],
-            ..Default::default()
-        })
+    fn file_and_url() -> Vec<Msg> {
+        told(
+            "a",
+            &Links {
+                urls: vec![link(LinkKind::Url, "https://a.dev")],
+                files: vec![link(LinkKind::File(Touch::Read), "/w/a.rs")],
+                ..Default::default()
+            },
+        )
     }
 
     /// The session `a` shown with the panel made of the settings `panel`.
     fn laid_out(panel: &str) -> Scenario {
         Scenario::new()
             .event(crate::config::testing::configured(panel))
-            .event(work(read("a", file_and_url())))
+            .event(work(DetailsWork::default()))
+            .send(crate::testing::drives([
+                crate::testing::driven("a").dir("/w")
+            ]))
+            .send_all(file_and_url())
             .send(shown(Some("a"), Some("/w")))
     }
 
@@ -3129,7 +3073,8 @@ pub(crate) mod tests {
                 "[[panel.session.tabs]]\ntitle = \"T\"\n\
                  components = [\"links\", { component = \"files\", shown = 1 }]\n",
             ))
-            .event(work(read("a", with_links(links))))
+            .event(work(DetailsWork::default()))
+            .send_all(told("a", &links))
             .send(shown(Some("a"), None));
         let Some(Listing::Entries(entries)) = entries_of(&run) else {
             panic!("rows listed");
@@ -3155,7 +3100,6 @@ pub(crate) mod tests {
         let machine = sight(
             "[panel.session]\nfoot = []\n[[panel.session.tabs]]\ntitle = \"M\"\ncomponents = [\"cpu\", \"gpu\", \"memory\", \"storage\"]\n",
         );
-        assert!(!machine.overview);
         assert!(machine.repositories.is_empty());
         assert_eq!(machine.usage, None);
         assert_eq!(machine.system, Some(UsageSettings::default()));
@@ -3172,7 +3116,22 @@ pub(crate) mod tests {
         let links = sight(
             "[panel.session]\nfoot = []\n[[panel.session.tabs]]\ntitle = \"L\"\ncomponents = [\"links\"]\n",
         );
-        assert!(links.overview);
+        assert!(links.repositories.is_empty());
+        assert_eq!(links.session.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn a_layout_that_still_names_the_processes_loads_and_lists_nothing_for_them() {
+        let run = laid_out(
+            "[panel.session]\nfoot = []\n[[panel.session.tabs]]\ntitle = \"R\"\ncomponents = [\"processes\", \"links\"]\n",
+        );
+        assert_eq!(run.state().config.settings_error, None);
+        assert_eq!(
+            keys(entries_of(&run)),
+            keys(entries_of(&laid_out(
+                "[panel.session]\nfoot = []\n[[panel.session.tabs]]\ntitle = \"R\"\ncomponents = [\"links\"]\n",
+            )))
+        );
     }
 
     #[test]
@@ -3423,14 +3382,11 @@ pub(crate) mod tests {
             .event(crate::config::testing::configured(
                 "[[panel.session.tabs]]\ntitle = \"I\"\ncomponents = [\"issues\"]\n",
             ))
-            .event(
-                snapshot()
-                    .listed(listed().terminal(shell(1, "/r")))
-                    .details(read("a", with_links(links))),
-            )
+            .event(snapshot().listed(listed().terminal(shell(1, "/r"))))
             .send(crate::testing::drives([crate::testing::driven("a")
                 .name("a")
                 .dir("/r")]))
+            .send_all(told("a", &links))
             .event(patch(2).change(adroit_protocol::TreeChange::GitHub {
                 repository: "/r".into(),
                 github: Some(Box::new(repository)),
@@ -3503,14 +3459,11 @@ pub(crate) mod tests {
             .event(crate::config::testing::configured(
                 "[[panel.session.tabs]]\ntitle = \"P\"\ncomponents = [\"pulls\"]\n",
             ))
-            .event(
-                snapshot()
-                    .listed(listed().terminal(shell(1, "/r")))
-                    .details(read("a", with_links(links))),
-            )
+            .event(snapshot().listed(listed().terminal(shell(1, "/r"))))
             .send(crate::testing::drives([crate::testing::driven("a")
                 .name("a")
                 .dir("/r")]))
+            .send_all(told("a", &links))
             .event(patch(2).change(adroit_protocol::TreeChange::GitHub {
                 repository: "/r".into(),
                 github: Some(Box::new(repository)),
@@ -3601,7 +3554,8 @@ pub(crate) mod tests {
             .event(crate::config::testing::configured(
                 "[[panel.session.tabs]]\ntitle = \"P\"\ncomponents = [\"prompts\"]\n",
             ))
-            .event(work(read("a", with_links(links))))
+            .event(work(DetailsWork::default()))
+            .send_all(told("a", &links))
             .send(shown(Some("a"), None));
         let Some(Listing::Entries(entries)) = entries_of(&run) else {
             panic!("rows listed");
@@ -3615,9 +3569,8 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(summaries, ["add a test", "fix the login"]);
         let opened = run.send(Msg::DetailsKey(Key::Open));
-        let work = opened.state().hosts.own().work.as_ref();
         assert_eq!(
-            opened_prompt(&opened.state().details, work).map(|p| p.turn),
+            opened_prompt(&opened.state().details).map(|p| p.turn),
             Some(2)
         );
         let back = opened

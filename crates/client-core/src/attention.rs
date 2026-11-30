@@ -3,7 +3,72 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use adroit_model::{EnvironmentId, State};
+use adroit_model::EnvironmentId;
+
+/// How a session or a terminal's program stands, as the window marks it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum State {
+    Waiting(Wait),
+    Starting,
+    Working,
+    /// Its turn ended, and work it started still runs behind it.
+    Background,
+    #[default]
+    Idle,
+    Done,
+    Failed,
+}
+
+impl State {
+    /// The state in one word, as [`ORDER`] names it.
+    pub fn word(&self) -> &'static str {
+        match self {
+            State::Waiting(_) => "waiting",
+            State::Starting => "starting",
+            State::Working => "working",
+            State::Background => "background",
+            State::Idle => "idle",
+            State::Done => "done",
+            State::Failed => "failed",
+        }
+    }
+}
+
+/// What a waiting session waits on the user for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Wait {
+    Permission,
+    Input,
+    Other(String),
+}
+
+impl std::fmt::Display for Wait {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Wait::Permission => f.write_str("permission prompt"),
+            Wait::Input => f.write_str("waiting for input"),
+            Wait::Other(s) => f.write_str(s),
+        }
+    }
+}
+
+/// How a terminal's program reported it stands.
+impl From<&adroit_model::State> for State {
+    fn from(state: &adroit_model::State) -> Self {
+        use adroit_model::{State as Reported, Wait as Waits};
+        match state {
+            Reported::Waiting(Waits::Permission) => State::Waiting(Wait::Permission),
+            Reported::Waiting(Waits::Input) => State::Waiting(Wait::Input),
+            Reported::Waiting(Waits::Other(why)) => State::Waiting(Wait::Other(why.clone())),
+            Reported::Starting => State::Starting,
+            Reported::Working => State::Working,
+            Reported::Background => State::Background,
+            Reported::Idle => State::Idle,
+            Reported::Done => State::Done,
+            Reported::Failed => State::Failed,
+        }
+    }
+}
 
 /// The words of the states as shown, the one that needs the user most first:
 /// one waiting on the user, one finished the user has not seen, one that
@@ -93,8 +158,6 @@ impl Changes {
 
 #[cfg(test)]
 mod tests {
-    use adroit_model::Wait;
-
     use super::*;
 
     /// The sessions `states` names, each by its id and how it stands.

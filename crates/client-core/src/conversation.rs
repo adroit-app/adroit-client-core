@@ -155,6 +155,9 @@ pub struct Conversation {
     pub commands: Vec<String>,
     /// The agent's own id for the conversation.
     pub conversation: Option<String>,
+    /// When the user last said something, in milliseconds since the Unix
+    /// epoch.
+    pub last_user_ms: Option<u64>,
 }
 
 impl Conversation {
@@ -201,14 +204,19 @@ impl Conversation {
             EventKind::TurnFailed { turn, error } => {
                 self.turn(turn, TurnStatus::Failed(error.clone()))
             }
-            EventKind::MessageStarted { message, role } => self.push(Part::Message(Message {
-                id: message.clone(),
-                role: *role,
-                text: String::new(),
-                thinking: String::new(),
-                images: Vec::new(),
-                done: false,
-            })),
+            EventKind::MessageStarted { message, role } => {
+                if *role == Role::User {
+                    self.last_user_ms = Some(event.at);
+                }
+                self.push(Part::Message(Message {
+                    id: message.clone(),
+                    role: *role,
+                    text: String::new(),
+                    thinking: String::new(),
+                    images: Vec::new(),
+                    done: false,
+                }))
+            }
             EventKind::MessageDelta { message, content } => {
                 if let Some(Part::Message(message)) = self.find(&format!("message/{message}")) {
                     match content {

@@ -204,7 +204,7 @@ pub struct SessionTree {
     /// The session, by its id.
     pub session: String,
     pub name: String,
-    pub state: adroit_model::State,
+    pub state: crate::attention::State,
     pub card: TreeCard,
 }
 

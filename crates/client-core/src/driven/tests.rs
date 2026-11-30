@@ -427,7 +427,7 @@ fn a_conversation_is_caught_up_once_the_log_it_asked_for_has_arrived() {
 
 #[test]
 fn a_session_stands_waiting_before_working_and_done_once_its_driver_ended() {
-    use adroit_model::{State, Wait};
+    use crate::attention::{State, Wait};
     let state = |run: &Scenario| run.state().driven.get(&here(), "d").unwrap().state();
     let run = window();
     assert_eq!(state(&run), State::Idle);

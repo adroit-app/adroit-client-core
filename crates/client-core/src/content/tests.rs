@@ -1212,17 +1212,16 @@ fn a_login_terminal_asked_from_another_environment_s_draft_opens_in_that_environ
 }
 
 /// What the terminal host took with it, as the work host lists it: the
-/// session or the shell the daemon knew as `id`.
+/// shell the daemon knew as `id`.
 fn interrupted(id: &str) -> adroit_model::Interrupted {
     adroit_model::Interrupted {
         id: id.into(),
         name: format!("{id}-name"),
         cwd: "/r".into(),
         started_ms: 1,
-        what: adroit_model::InterruptedKind::Session {
-            agent: adroit_model::Agent::Claude,
-            profile: adroit_model::profile::ProfileId::builtin(adroit_model::Agent::Claude),
-            conversation: Some("c1".into()),
+        what: adroit_model::InterruptedKind::Terminal {
+            program: adroit_model::TerminalProgram::Shell,
+            file: None,
         },
     }
 }

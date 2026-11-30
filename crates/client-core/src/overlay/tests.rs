@@ -17,7 +17,7 @@ use crate::tree::nav::Item;
 /// A window whose server drives the sessions `a` and `b`, showing `a`.
 fn window() -> Scenario {
     Scenario::new()
-        .event(listing(Vec::<adroit_model::Session>::new()))
+        .event(listing())
         .send(drives([driven("a"), driven("b")]))
         .send(Msg::ShowSession(here(), "a".into()))
 }
@@ -843,8 +843,8 @@ fn outdated_banner(run: &Scenario) -> Option<(EnvironmentId, String)> {
 /// A window that shows the environments `here` and `there`.
 fn shown_here_and_there() -> Scenario {
     Scenario::new()
-        .event_from(here(), listing(Vec::<adroit_model::Session>::new()))
-        .event_from(there(), listing(Vec::<adroit_model::Session>::new()))
+        .event_from(here(), listing())
+        .event_from(there(), listing())
 }
 
 fn outdated(environment: EnvironmentId, text: &str) -> Msg {

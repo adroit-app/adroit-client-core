@@ -12,7 +12,7 @@ use crate::effect::Effect;
 use crate::msg::Msg;
 use crate::scenario::Scenario;
 use crate::testing::{
-    driven, drives, drives_in, listing, session, session_tab, show_in, shows_there, there,
+    driven, drives, drives_in, listing_in, session_tab, show_in, shows_there, there,
 };
 use adroit_model::EnvironmentId;
 
@@ -64,7 +64,7 @@ fn picking() -> Scenario {
             environment: here(),
             home: HOME.into(),
         })
-        .event(listing([session("a")]))
+        .event(listing_in(&["/r/a"]))
         .send(drives([driven("a")]))
         .send(Msg::PickerOpen)
 }
@@ -438,9 +438,9 @@ fn picking_in_two() -> Scenario {
             environment: here(),
             home: HOME.into(),
         })
-        .event(listing([session("a")]))
+        .event(listing_in(&["/r/a"]))
         .send(drives([driven("a")]));
-    shows_there(run, [session("b")])
+    shows_there(run, &["/r/b"])
         .send(drives_in(there(), [driven("b")]))
         .send(Msg::PickerOpen)
 }
@@ -547,7 +547,7 @@ fn picking_from_there() -> Scenario {
             environment: here(),
             home: HOME.into(),
         })
-        .event(listing([session("a")]))
+        .event(listing_in(&["/r/a"]))
         .send(Msg::ContentOpened {
             kept: Default::default(),
             scratch: "/scratch".into(),
@@ -558,7 +558,7 @@ fn picking_from_there() -> Scenario {
         })
         .event_from(
             there(),
-            listing([session("b")]).with(|w| {
+            listing_in(&["/r/b"]).with(|w| {
                 w.config.configured = Some(adroit_protocol::Configured {
                     scratch: "/there/scratch".into(),
                     home: "/home/there".into(),
@@ -631,7 +631,7 @@ fn a_finished_session_the_user_has_seen_stands_idle_in_the_picker_as_in_the_tree
             environment: here(),
             home: HOME.into(),
         })
-        .event(listing([session("a"), session("b")]))
+        .event(listing_in(&["/r/a", "/r/b"]))
         .send(drives([driven("a").ended(), driven("b").ended()]))
         .send(show_in(
             session_tab("a"),
@@ -672,8 +672,8 @@ fn session_ids(run: &Scenario) -> Vec<String> {
 
 /// The server listing the sessions `ids` it drives in the states beside
 /// them.
-fn standing(ids: &[(&str, adroit_model::State)]) -> Msg {
-    use adroit_model::State;
+fn standing(ids: &[(&str, crate::attention::State)]) -> Msg {
+    use crate::attention::State;
     drives(ids.iter().map(|(id, state)| match state {
         State::Working => driven(id).working(),
         State::Done => driven(id).ended(),
@@ -683,13 +683,13 @@ fn standing(ids: &[(&str, adroit_model::State)]) -> Msg {
 
 #[test]
 fn of_the_sessions_standing_alike_the_one_the_window_last_saw_change_comes_first() {
-    use adroit_model::State::{Idle, Working};
+    use crate::attention::State::{Idle, Working};
     let run = Scenario::new()
         .send(Msg::Opened {
             environment: here(),
             home: HOME.into(),
         })
-        .event(listing([session("a"), session("b"), session("c")]))
+        .event(listing_in(&["/r/a", "/r/b", "/r/c"]))
         .send(standing(&[("a", Idle), ("b", Idle), ("c", Idle)]))
         .send(Msg::PickerOpen);
     assert_eq!(
@@ -706,13 +706,13 @@ fn of_the_sessions_standing_alike_the_one_the_window_last_saw_change_comes_first
 
 #[test]
 fn the_cursor_stays_on_its_session_while_a_change_of_state_moves_it() {
-    use adroit_model::State::{Done, Idle, Working};
+    use crate::attention::State::{Done, Idle, Working};
     let run = Scenario::new()
         .send(Msg::Opened {
             environment: here(),
             home: HOME.into(),
         })
-        .event(listing([session("a"), session("b")]))
+        .event(listing_in(&["/r/a", "/r/b"]))
         .send(standing(&[("a", Working), ("b", Idle)]))
         .send(Msg::PickerOpen)
         .send(ctrl("n"))

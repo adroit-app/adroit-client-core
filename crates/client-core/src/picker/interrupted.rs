@@ -1,5 +1,5 @@
-//! The list of what the terminal host took with it: the sessions and
-//! terminals waiting to be brought back, and what choosing one does.
+//! The list of what the terminal host took with it: the terminals waiting
+//! to be brought back, and what choosing one does.
 
 use std::path::Path;
 
@@ -22,7 +22,8 @@ pub struct Waiting {
     pub list: ListState,
 }
 
-/// What waits in `environment` to be brought back, as its host lists it.
+/// The terminals that wait in `environment` to be brought back, as its host
+/// lists them.
 pub fn waiting<'a>(hosts: &'a Hosts, environment: &EnvironmentId) -> &'a [Interrupted] {
     crate::tree::interrupted(hosts.work(environment))
 }
@@ -61,7 +62,7 @@ pub(super) fn choose(state: &mut ViewState, at: usize) -> Vec<Effect> {
 
 #[cfg(test)]
 mod tests {
-    use adroit_model::{Agent, InterruptedKind, TerminalProgram};
+    use adroit_model::{InterruptedKind, TerminalProgram};
     use adroit_protocol::testing::listed;
 
     use super::*;
@@ -75,25 +76,19 @@ mod tests {
             name: name.into(),
             cwd: "/r".into(),
             started_ms: 1,
-            what: InterruptedKind::Session {
-                agent: Agent::Claude,
-                profile: adroit_model::profile::ProfileId::builtin(Agent::Claude),
-                conversation: Some("c".into()),
+            what: InterruptedKind::Terminal {
+                program: TerminalProgram::Shell,
+                file: None,
             },
         }
     }
 
     fn with_waiting() -> Scenario {
-        let mut shell = interrupted("7", "shell");
-        shell.what = InterruptedKind::Terminal {
-            program: TerminalProgram::Shell,
-            file: None,
-        };
         Scenario::new().event(
             snapshot().listed(
                 listed()
-                    .interrupted(interrupted("a", "fix login"))
-                    .interrupted(shell),
+                    .interrupted(interrupted("a", "build"))
+                    .interrupted(interrupted("7", "shell")),
             ),
         )
     }
@@ -114,7 +109,7 @@ mod tests {
     #[test]
     fn the_list_names_what_waits_and_narrows_as_typed() {
         let run = with_waiting().send(Msg::InterruptedOpen(here()));
-        assert_eq!(names(&run), ["fix login", "shell"]);
+        assert_eq!(names(&run), ["build", "shell"]);
         let run = run.send(Msg::PickerQuery("shell".into()));
         assert_eq!(names(&run), ["shell"]);
     }

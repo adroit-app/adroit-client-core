@@ -576,8 +576,8 @@ fn a_finished_session_the_user_has_seen_is_offered_as_idle() {
         ]),
     );
     let done = [
-        ("d".to_string(), adroit_model::State::Done),
-        ("u".to_string(), adroit_model::State::Done),
+        ("d".to_string(), crate::attention::State::Done),
+        ("u".to_string(), crate::attention::State::Done),
     ];
     let seen = Completions::default().updated(done, &t, Some(Viewed::Session("d")));
     let found = sessions(

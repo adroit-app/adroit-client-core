@@ -99,8 +99,8 @@ impl Driven {
 
     /// How it stands, as the window marks a session: waiting before working,
     /// and done once its driver ended.
-    pub fn state(&self) -> adroit_model::State {
-        use adroit_model::{State, Wait};
+    pub fn state(&self) -> crate::attention::State {
+        use crate::attention::{State, Wait};
         let asks = self.conversation.open_asks();
         match () {
             _ if self.waiting() => State::Waiting(match asks.values().next() {
@@ -141,7 +141,7 @@ impl Driven {
     /// What it waits on the user for, as the window says it, while it waits.
     pub fn waits_for(&self) -> Option<String> {
         match self.state() {
-            adroit_model::State::Waiting(wait) => Some(wait.to_string()),
+            crate::attention::State::Waiting(wait) => Some(wait.to_string()),
             _ => None,
         }
     }

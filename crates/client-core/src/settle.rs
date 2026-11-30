@@ -246,6 +246,13 @@ fn details_shown(state: &mut ViewState, _: &mut Vec<Effect>) {
         .map(details::Known::of)
         .collect();
     details::follow_sessions(&mut state.details, sessions);
+    let shown = state
+        .details
+        .shown
+        .session
+        .as_ref()
+        .and_then(|id| state.driven.get(&environment, id));
+    details::follow_conversation(&mut state.details, shown);
 }
 
 /// The details panel is open with its side panel and reads by the settings.
@@ -283,7 +290,7 @@ fn details_about(state: &mut ViewState, _: &mut Vec<Effect>) {
     };
     let about = shown
         .map(|s| {
-            let stats = details::stats(d, work).unwrap_or_default();
+            let stats = details::stats(d).cloned().unwrap_or_default();
             let worktree = d.shown.worktree.as_deref();
             let workspace = worktree
                 .and_then(|w| tree::listed(work).workspace_of(w))
@@ -303,8 +310,8 @@ fn details_refreshed(state: &mut ViewState, _: &mut Vec<Effect>) {
     details::refresh(&mut state.details, work);
 }
 
-/// A subagent or process opened that the overview no longer lists is gone
-/// back from.
+/// A subagent or task opened that the overview no longer lists is gone back
+/// from.
 fn details_gone(state: &mut ViewState, _: &mut Vec<Effect>) {
     let work = state
         .hosts

@@ -267,7 +267,7 @@ mod shown {
         appearing: adroit_model::TerminalSession,
     ) -> Scenario {
         Scenario::new()
-            .event_from(here(), listing(Vec::<adroit_model::Session>::new()).seq(1))
+            .event_from(here(), listing().seq(1))
             .send(testing::show(looking))
             .send_all(typing)
             .event_from(
@@ -434,9 +434,7 @@ fn a_failure_a_host_repeats_is_said_once_until_its_work_comes_again() {
         .send(Msg::Status(None))
         .event(failure());
     assert_eq!(line(&repeated), None);
-    let again = repeated
-        .event(listing(Vec::<adroit_model::Session>::new()))
-        .event(failure());
+    let again = repeated.event(listing()).event(failure());
     assert_eq!(line(&again).as_deref(), Some("cannot reach the work host"));
 }
 

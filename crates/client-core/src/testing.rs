@@ -1,12 +1,13 @@
-//! What the window's tests start from: sessions as the window's tests name
-//! them, the host's first listing of them, and the messages that show a tab.
+//! What the window's tests start from: the host's first listing, the sessions
+//! a server drives as the window's tests name them, and the messages that
+//! show a tab.
 //!
 //! The work itself is built with `adroit_model::testing` and
 //! `adroit_protocol::testing`; this adds only what the window's tests share
 //! on top.
 
-pub use adroit_model::testing::{SessionBuilder, shell, worktree};
-use adroit_model::{EnvironmentId, Session};
+use adroit_model::EnvironmentId;
+pub use adroit_model::testing::{shell, worktree};
 pub use adroit_protocol::testing::{
     ListedBuilder, PatchBuilder, REPO, SnapshotBuilder, listed, patch, snapshot,
 };
@@ -15,17 +16,21 @@ use crate::content::Tab;
 use crate::msg::Msg;
 use crate::tree::Place;
 
-/// A session adroit runs in a worktree of its own under [`REPO`], named
-/// unlike its id so a test sees which of the two the window shows.
-pub fn session(id: &str) -> SessionBuilder {
-    adroit_model::testing::session(id)
-        .name(format!("{id}-name"))
-        .cwd(format!("{REPO}/{id}"))
+/// The host's first word, listing no shells.
+pub fn listing() -> SnapshotBuilder {
+    snapshot().listed(listed())
 }
 
-/// The host's first word, listing `sessions` and no shells.
-pub fn listing<S: Into<Session>>(sessions: impl IntoIterator<Item = S>) -> SnapshotBuilder {
-    snapshot().listed(listed().sessions(sessions))
+/// The host's first word, listing no shells and, as the host keeps the
+/// workspaces the sessions it drives work in, `dirs`, each the main
+/// checkout of a repository of its own.
+pub fn listing_in(dirs: &[&str]) -> SnapshotBuilder {
+    let listed = dirs.iter().fold(listed(), |listed, dir| {
+        listed
+            .found(*dir, Some(worktree(*dir, *dir, "main")))
+            .kept(*dir)
+    });
+    snapshot().listed(listed)
 }
 
 /// Show `thing` in the focused window, wherever the tree stands.
@@ -63,17 +68,14 @@ pub fn there() -> EnvironmentId {
     EnvironmentId::new("there")
 }
 
-/// The window shows `there()` too, called "There", whose host lists
-/// `sessions`.
-pub fn shows_there<S: Into<Session>>(
-    run: crate::scenario::Scenario,
-    sessions: impl IntoIterator<Item = S>,
-) -> crate::scenario::Scenario {
+/// The window shows `there()` too, called "There", whose host lists the
+/// worktrees at `dirs` as [`listing_in`] does.
+pub fn shows_there(run: crate::scenario::Scenario, dirs: &[&str]) -> crate::scenario::Scenario {
     run.send(Msg::EnvironmentOpened {
         environment: there(),
         name: "There".into(),
     })
-    .event_from(there(), listing(sessions))
+    .event_from(there(), listing_in(dirs))
 }
 
 /// A session the server drives, running in a worktree of its own under
@@ -191,6 +193,6 @@ pub fn drives_there<S: Into<adroit_protocol::SessionSummary>>(
         environment: there(),
         name: "There".into(),
     })
-    .event_from(there(), listing(Vec::<Session>::new()))
+    .event_from(there(), listing())
     .send(drives_in(there(), sessions))
 }

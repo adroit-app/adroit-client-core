@@ -13,9 +13,10 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use crate::attention::State;
 use adroit_model::files::Entry;
 use adroit_model::github::{Listing, Repository};
-use adroit_model::{EnvironmentId, State, TerminalSession, Tree};
+use adroit_model::{EnvironmentId, TerminalSession, Tree};
 use adroit_protocol::{Request, Seq, TreeSight, TreeWork, WorkSnapshot};
 
 use crate::attention::Changes;

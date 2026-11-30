@@ -133,29 +133,18 @@ pub fn link_sections(
             }
             Entry::Image(shot) => {
                 let (label, tag) = shown_shot(shot, worktree, home);
-                let Source::File { path, .. } = &shot.source;
-                let (target, file) = (path.clone(), true);
+                let (target, file) = match &shot.source {
+                    Source::File { path, .. } => (path.clone(), true),
+                    Source::Message { .. } => {
+                        (shot.key.trim_start_matches('\0').to_string(), false)
+                    }
+                };
                 Some(LinkRow {
                     file,
                     thumb: shot.thumb.clone(),
                     ..LinkRow::plain(at, Icon::Photo, label, tag, target)
                 })
             }
-            Entry::Process(p) => Some(LinkRow {
-                tone: if p.zombie { "state-glyph fail" } else { "" },
-                ..LinkRow::plain(
-                    at,
-                    Icon::Terminal2,
-                    p.name.clone(),
-                    format!(
-                        "{} · {:.0} MiB{}",
-                        p.pid,
-                        p.memory as f64 / (1024.0 * 1024.0),
-                        if p.zombie { " · zombie" } else { "" }
-                    ),
-                    format!("PID {} · {}", p.pid, p.command),
-                )
-            }),
             Entry::Fact(f) => Some(LinkRow::plain(
                 at,
                 Icon::InfoCircle,
